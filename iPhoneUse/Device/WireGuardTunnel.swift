@@ -441,7 +441,14 @@ enum Blake2s {
     }
 
     private static func compress(_ h: inout [UInt32], _ block: [UInt8], _ count: UInt64, last: Bool) {
-        let m = (0..<16).map { i in (0..<4).reduce(UInt32(0)) { $0 | UInt32(block[i * 4 + $1]) << (8 * UInt32($1)) } }
+        var m = [UInt32](repeating: 0, count: 16)
+        for i in 0..<16 {
+            var word: UInt32 = 0
+            for j in 0..<4 {
+                word |= UInt32(block[i * 4 + j]) << UInt32(8 * j)
+            }
+            m[i] = word
+        }
         var v = h + iv
         v[12] ^= UInt32(truncatingIfNeeded: count)
         v[13] ^= UInt32(truncatingIfNeeded: count >> 32)

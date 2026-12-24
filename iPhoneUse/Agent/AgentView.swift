@@ -237,8 +237,14 @@ struct AgentView: View {
     /// While running, the composer only answers the agent's question.
     private var composerEnabled: Bool { !agent.isRunning || agent.question != nil }
 
+    private var hasPrompt: Bool {
+        !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var canSend: Bool {
-        composerEnabled && (voice.state == .recording || voice.state == .idle && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        guard composerEnabled else { return false }
+        if voice.state == .recording { return true }
+        return voice.state == .idle && hasPrompt
     }
 
     private var composer: some View {
