@@ -25,13 +25,17 @@ struct LLMConfig: Sendable {
     /// Ask OpenRouter for the fast service tier (faster, pricier) where the model has one.
     var fastTier = false
     var noReasoning = false
+    /// One id per run, sent as x-opencode-session to OpenCode Go.
+    var sessionID = UUID().uuidString
 }
 
 @MainActor
 final class LLMSettings: ObservableObject {
     static let shared = LLMSettings()
     static let openRouterURL = "https://openrouter.ai/api/v1"
-    static let defaultModel = "anthropic/claude-haiku-5.5"
+    /// OpenCode Go exposes an OpenAI-compatible endpoint at this base URL.
+    static let defaultCustomURL = "https://opencode.ai/inference/go/openai/v1"
+    static let defaultModel = "deepseek-v4.1-flash-fast"
     /// The "Use …" buttons under the model row.
     static let quickModels = [(name: "Haiku", id: "anthropic/claude-haiku-5.5"), (name: "Sonnet", id: "anthropic/claude-sonnet-5.5")]
     /// Fast OpenRouter transcription models, first is the default.
@@ -49,7 +53,11 @@ final class LLMSettings: ObservableObject {
     Prefer open_app over hunting for icons. To type, first tap the text field so the keyboard \
     is up, then call type (ASCII only; "\\n" presses return). Before acting, write one short \
     sentence of reasoning. If you need information or a choice only the owner can give, call \
-    ask_user_question instead of guessing. Call done when the task is complete or impossible, with a summary.
+    ask_user_question instead of guessing. Before sending a message, posting, paying, buying, \
+    deleting, uninstalling, logging out, or changing account or password settings, call \
+    ask_user_question with a short yes/no question describing exactly what you are about to do; \
+    continue only if the owner clearly answers yes. Call done when the task is complete or \
+    impossible, with a summary.
     """
 
     private let defaults = UserDefaults.standard
@@ -83,9 +91,9 @@ final class LLMSettings: ObservableObject {
     private var keychainAccount: String { "apiKey.\(provider.rawValue)" }
 
     private init() {
-        let provider = LLMProvider(rawValue: defaults.string(forKey: "llmProvider") ?? "") ?? .openRouter
+        let provider = LLMProvider(rawValue: defaults.string(forKey: "llmProvider") ?? "") ?? .custom
         self.provider = provider
-        customURL = defaults.string(forKey: "llmCustomURL") ?? ""
+        customURL = defaults.string(forKey: "llmCustomURL") ?? Self.defaultCustomURL
         model = defaults.string(forKey: "agentModelID") ?? Self.defaultModel
         maxSteps = defaults.object(forKey: "agentMaxSteps") as? Int ?? 40
         fastTier = defaults.bool(forKey: "llmFastTier")

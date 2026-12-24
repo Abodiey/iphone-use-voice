@@ -12,6 +12,7 @@ struct IPhoneUseApp: App {
 
     init() {
         UserDefaults.standard.register(defaults: ["keepAliveAudio": true, "keepAliveLocation": true])
+        SetupBootstrap.applyIfPresent()
     }
 
     var body: some Scene {

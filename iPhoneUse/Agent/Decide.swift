@@ -111,6 +111,11 @@ enum Decide {
         request.timeoutInterval = 90
         if !config.apiKey.isEmpty { request.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization") }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("iPhoneUseVoice/0.3 (iOS; phone-agent)", forHTTPHeaderField: "User-Agent")
+        // OpenCode Go asks clients to send a stable id per conversation.
+        if config.chatURL.host?.contains("opencode.ai") == true {
+            request.setValue(config.sessionID, forHTTPHeaderField: "x-opencode-session")
+        }
         var body: [String: Any] = [
             "model": config.model,
             "messages": messages,
@@ -140,6 +145,7 @@ enum Decide {
         let usage = json?["usage"] as? [String: Any]
         spent += (usage?["cost"] as? Double ?? 0)
             + ((usage?["cost_details"] as? [String: Any])?["upstream_inference_cost"] as? Double ?? 0)
+            + ((usage?["opencode"] as? [String: Any])?["list_cost"] as? Double ?? 0)
         // Echo back only what the API accepts in history.
         var reply: [String: Any] = ["role": "assistant", "content": message["content"] as? String ?? ""]
         if let calls = message["tool_calls"] { reply["tool_calls"] = calls }

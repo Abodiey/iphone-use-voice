@@ -28,5 +28,14 @@ struct AgentShortcuts: AppShortcutsProvider {
             shortTitle: "Run Agent",
             systemImageName: "sparkles"
         )
+        AppShortcut(
+            intent: StartHandsFreeIntent(),
+            phrases: [
+                "Talk to \(.applicationName)",
+                "Start hands-free \(.applicationName)",
+            ],
+            shortTitle: "Talk Hands-Free",
+            systemImageName: "waveform"
+        )
     }
 }

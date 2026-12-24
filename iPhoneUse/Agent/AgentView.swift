@@ -14,9 +14,7 @@ struct AgentView: View {
     @ObservedObject private var connection = Connection.shared
     @ObservedObject private var llm = LLMSettings.shared
     @ObservedObject private var voice = VoiceRecorder.shared
-    @ObservedObject private var live = LiveVoice.shared
-    @State private var askKey = false
-    @State private var keyDraft = ""
+    @ObservedObject private var handsFree = HandsFree.shared
     @State private var prompt = ""
     @FocusState private var composerFocused: Bool
     @State private var openRun: RunRecord.ID? // nil = the live chat
@@ -59,17 +57,6 @@ struct AgentView: View {
         }
         .onAppear { composerFocused = true } // keyboard up at launch, ready to type
         .sheet(isPresented: $showSettings) { SettingsView() }
-        .alert("Call mode needs an OpenAI key", isPresented: $askKey) {
-            SecureField("sk-...", text: $keyDraft)
-            Button("Cancel", role: .cancel) {}
-            Button("Start") {
-                llm.openAIKey = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                keyDraft = ""
-                Task { await live.start() }
-            }
-        } message: {
-            Text("Call mode is optional: you talk with OpenAI's GPT-Live and it hands tasks to the agent. It needs an OpenAI API key, separate from your model key (OpenRouter has no live voice). Paste it here; it stays in this phone's Keychain and you can change it in Settings → GPT Voice.")
-        }
         .sheet(isPresented: $showShortcutsGuide) {
             NavigationStack {
                 ShortcutsGuideView().toolbar { Button("Done") { showShortcutsGuide = false } }
@@ -148,7 +135,7 @@ struct AgentView: View {
             .animation(.snappy, value: connection.step)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    if live.state != .off || live.error != nil { LiveBar(live: live, agent: agent) }
+                    if handsFree.isOn || handsFree.error != nil { HandsFreeBar(handsFree: handsFree, agent: agent) }
                     if let error = voice.error {
                         Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal, 20)
                     }
@@ -173,14 +160,13 @@ struct AgentView: View {
                     Button("Chats", systemImage: "line.3.horizontal") { setMenu(true) }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button(live.state == .off ? "Talk" : "Hang Up", systemImage: live.state == .off ? "phone" : "phone.down.fill") {
-                        if live.state == .off && llm.openAIKey.isEmpty { return askKey = true }
+                    Button(handsFree.isOn ? "Hang Up" : "Talk", systemImage: handsFree.isOn ? "phone.down.fill" : "waveform") {
                         openRun = nil
                         composerFocused = false
-                        Task { await live.toggle() }
+                        Task { await handsFree.toggle() }
                     }
-                    .tint(live.state == .off ? nil : .red)
-                    .sensoryFeedback(.impact, trigger: live.state)
+                    .tint(handsFree.isOn ? .red : nil)
+                    .sensoryFeedback(.impact, trigger: handsFree.isOn)
                     Button("New Chat", systemImage: "square.and.pencil") { select(nil) }
                         .disabled(openRun == nil && (agent.entries.isEmpty || agent.isRunning))
                     Button { showSettings = true } label: {
@@ -266,7 +252,7 @@ struct AgentView: View {
             } else {
                 Waveform(meter: voice.meter, transcribing: voice.state == .transcribing)
             }
-            if composerEnabled && live.state == .off {
+            if composerEnabled && !handsFree.isOn {
                 MicButton(voice: voice, enabled: llm.voiceAvailable) { finishVoice(send: $0) }
             }
             Button(action: send) {

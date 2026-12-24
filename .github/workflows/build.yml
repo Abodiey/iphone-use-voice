@@ -1,0 +1,85 @@
+name: Build unsigned IPA
+
+# Builds an unsigned device IPA on GitHub's macOS 26 runner (Xcode 26 SDK)
+# so no Mac is needed. Sign and install the artifact with iloader/SideStore.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain versions
+        run: |
+          xcodebuild -version
+          xcrun -sdk iphoneos --show-sdk-version
+          uname -m
+
+      - name: Fetch the prebuilt idevice library
+        run: |
+          mkdir -p iPhoneUse/idevice
+          curl -fL --retry 3 -o iPhoneUse/idevice/libidevice_ffi.a \
+            https://github.com/EliotAndres/iphone-use-app/releases/download/v0.2/libidevice_ffi.a
+          ls -lh iPhoneUse/idevice/libidevice_ffi.a
+
+      - name: Build (unsigned, no VPN extension)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project iPhoneUse.xcodeproj \
+            -scheme iPhoneUse \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            BUILTIN_VPN=NO \
+            build 2>&1 | tee build.log | tail -120
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/iPhoneUse.app"
+          test -d "$APP"
+          BUNDLE_ID="com.abdullah.iphoneagent"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$APP/Info.plist"
+          if [ -d "$APP/PlugIns/TunnelProvider.appex" ]; then rm -rf "$APP/PlugIns/TunnelProvider.appex"; fi
+          if [ -d "$APP/PlugIns/AgentWidget.appex" ]; then
+            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID.AgentWidget" "$APP/PlugIns/AgentWidget.appex/Info.plist"
+          fi
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist"
+          ls -la "$APP/PlugIns" || true
+          rm -rf Payload iphone-agent-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry iphone-agent-unsigned.ipa Payload
+          shasum -a 256 iphone-agent-unsigned.ipa | tee sha256.txt
+          ls -lh iphone-agent-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone-agent-unsigned-ipa
+          path: |
+            iphone-agent-unsigned.ipa
+            sha256.txt
+          if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore

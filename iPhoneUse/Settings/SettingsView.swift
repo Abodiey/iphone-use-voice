@@ -19,6 +19,7 @@ struct SettingsView: View {
     @ObservedObject private var llm = LLMSettings.shared
     @ObservedObject private var connection = Connection.shared
     @ObservedObject private var location = BackgroundLocationManager.shared
+    @ObservedObject private var handsFree = HandsFree.shared
     @AppStorage("keepAliveLocation") private var keepAliveLocation = true
     @AppStorage(Spend.limitKey) private var spendLimit = 5.0
     @AppStorage(Spend.totalKey) private var spent = 0.0
@@ -60,6 +61,18 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Picker("Hands-free language", selection: $handsFree.locale) {
+                        ForEach(HandsFree.localeChoices, id: \.self) { code in
+                            Text(code == "ar-SA" ? "العربية (السعودية)" : "English (US)").tag(code)
+                        }
+                    }
+                } header: {
+                    Text("Hands-free Voice")
+                } footer: {
+                    Text("The Talk button listens continuously with on-device Apple speech and speaks replies. English and Arabic use separate recognizers; pick the one you are speaking.")
+                }
+
+                Section {
                     Picker("Transcription model", selection: $llm.voiceModel) {
                         ForEach(Set(LLMSettings.voiceModels + [llm.voiceModel]).sorted(), id: \.self) { Text($0).tag($0) }
                     }
@@ -70,31 +83,13 @@ struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text("Voice")
+                    Text("Composer microphone")
                 } footer: {
                     Text(llm.provider == .openRouter
-                         ? "Transcribed by OpenRouter with your API key. Setting the language is faster and more accurate than auto-detect."
-                         : "Voice input only works with the OpenRouter provider.")
+                         ? "The composer mic uses OpenRouter transcription with your API key. Setting the language is faster and more accurate than auto-detect."
+                         : "The composer mic transcribes through OpenRouter only; Talk above works hands-free with any model.")
                 }
                 .disabled(llm.provider != .openRouter)
-
-                Section {
-                    SecureField("OpenAI API key", text: $llm.openAIKey)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    ForEach([("Voice model", "gpt-live-1", $llm.liveModel), ("Tool model", "gpt-6-luna", $llm.liveBackendModel)], id: \.0) { label, hint, value in
-                        LabeledContent(label) {
-                            TextField(hint, text: value)
-                                .multilineTextAlignment(.trailing)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                        }
-                    }
-                } header: {
-                    Text("GPT Voice · [Optional] For call mode")
-                } footer: {
-                    Text("The phone button on the chat opens a live conversation with OpenAI's GPT-Live. The tool model it delegates to hands phone tasks to the agent above.")
-                }
 
                 Section("Agent") {
                     Stepper("Max steps: \(llm.maxSteps)", value: $llm.maxSteps, in: 5...200, step: 5)
@@ -195,10 +190,15 @@ private struct CheckRow: View {
 private extension Connection.Step {
     var summary: String {
         switch self {
-        case .idle: "Not connected"
-        case .working(let message): message
-        case .ready: VPNMode.current == .localDevVPN ? "Connected through LocalDevVPN" : "Connected to this iPhone"
-        case .failed(let message): message
+        case .idle: return "Not connected"
+        case .working(let message): return message
+        case .ready:
+            switch VPNMode.current {
+            case .wireGuard: return "Connected through WireGuard"
+            case .localDevVPN: return "Connected through LocalDevVPN"
+            case .builtIn: return "Connected to this iPhone"
+            }
+        case .failed(let message): return message
         }
     }
 
@@ -276,30 +276,44 @@ private struct LLMSettingsView: View {
 
 private struct ConnectionSettingsView: View {
     @ObservedObject var connection: Connection
-    @AppStorage(VPNMode.key) private var vpnMode = VPNMode.builtIn
+    @AppStorage(VPNMode.key) private var vpnMode = VPNMode.wireGuard
     @State private var showDDIConfirmation = false
     @State private var isRedownloadingDDI = false
     @State private var ddiProgress = 0.0
     @State private var ddiMessage: (text: String, isError: Bool)?
+    @State private var wireGuardConfig: URL?
+    @State private var wireGuardMessage: String?
 
     var body: some View {
         Form {
             Section {
                 CheckRow("Status", detail: connection.step.summary, state: connection.step.checkState)
                 Picker("VPN", selection: $vpnMode) {
+                    Text("WireGuard (free Apple ID)").tag(VPNMode.wireGuard)
                     Text("Built-in").tag(VPNMode.builtIn)
-                    Text("LocalDevVPN").tag(VPNMode.localDevVPN)
+                    Text("LocalDevVPN (removed)").tag(VPNMode.localDevVPN)
+                }
+                if vpnMode == .wireGuard {
+                    Button("Prepare WireGuard profile") { prepareWireGuard() }
+                    if let wireGuardConfig {
+                        ShareLink("Share WireGuard profile", item: wireGuardConfig)
+                    }
+                    if let wireGuardMessage {
+                        Text(wireGuardMessage).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Button("Reconnect") { Task { await connection.connect(force: true) } }
                     .disabled(connection.step.checkState == .working || !connection.hasPairingFile)
             } footer: {
-                if vpnMode == .builtIn {
-                    Text("Starts the built-in VPN, connects to this iPhone's developer services and mounts the developer disk image.")
-                } else {
+                if vpnMode == .wireGuard {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("For builds without the VPN entitlement (free Apple ID). Turn on LocalDevVPN, then Reconnect: it connects to this iPhone's developer services and mounts the developer disk image.")
-                        Link("Get LocalDevVPN", destination: VPNMode.localDevVPNURL)
+                        Text("For free Apple IDs, which cannot sign the built-in VPN. Install the free WireGuard app, tap Prepare WireGuard profile, share the profile to WireGuard, then turn on the “iPhone Use” tunnel. The tunnel only routes 10.7.0.1 to this app. Turn on On-Demand in WireGuard if you want the tunnel back after a reboot.")
+                        Link("Get WireGuard", destination: URL(string: "https://apps.apple.com/app/wireguard/id1441195209")!)
                     }
+                } else if vpnMode == .builtIn {
+                    Text("Starts the built-in VPN, connects to this iPhone's developer services and mounts the developer disk image. Needs a paid signing team.")
+                } else {
+                    Text("Only for phones that still have LocalDevVPN installed. Apple removed it from the App Store, so new setups need WireGuard.")
                 }
             }
             Section {
@@ -317,8 +331,19 @@ private struct ConnectionSettingsView: View {
             }
         }
         .navigationTitle("Phone Connection")
+        .onAppear { if vpnMode == .wireGuard { prepareWireGuard() } }
         .confirmationDialog("Redownload the developer disk image?", isPresented: $showDDIConfirmation, titleVisibility: .visible) {
             Button("Redownload", role: .destructive) { redownloadDDI() }
+        }
+    }
+
+    private func prepareWireGuard() {
+        do {
+            wireGuardConfig = try WireGuardTunnel.shared.writeConfiguration()
+            wireGuardMessage = "Relay: \(WireGuardTunnel.shared.diagnostics). Share the profile to WireGuard, delete it from the share sheet's Files copy if you save one, then turn on the tunnel."
+        } catch {
+            wireGuardConfig = nil
+            wireGuardMessage = "WireGuard setup failed: \(error.localizedDescription)"
         }
     }
 

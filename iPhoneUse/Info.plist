@@ -14,7 +14,9 @@
 		</dict>
 	</array>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Records voice prompts for the agent.</string>
+	<string>Listens for your voice commands while hands-free mode is on.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Turns your speech into commands for the on-device agent.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Finds this iPhone's Remote Pairing service so the agent can control it.</string>
 	<key>NSBonjourServices</key>

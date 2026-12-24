@@ -9,7 +9,9 @@
 import ActivityKit
 import AudioToolbox
 import Foundation
+import ImageIO
 import UIKit
+import Vision
 
 struct RunRecord: Codable, Identifiable {
     var id = UUID()
@@ -396,6 +398,17 @@ final class PhoneAgent: ObservableObject {
                 messages.append(["role": "tool", "tool_call_id": callID, "content": "The user answered: \(answer)"])
                 continue
             }
+            if name == "tap" || name == "long_press" {
+                let point = CGPoint(x: Self.num(args["x"]), y: Self.num(args["y"]))
+                if let label = await Self.riskyLabel(at: point, imageSize: image.size, screenshot: image.data) {
+                    await say("confirm: \(label)", step: step)
+                    let allowed = await askForConfirmation("Allow tapping “\(label)”?")
+                    if !allowed {
+                        await say("declined: \(label)")
+                        return "stopped"
+                    }
+                }
+            }
             let result: String
             do {
                 try Self.perform(name, args, imageSize: image.size, apps: apps, device: device)
@@ -448,6 +461,62 @@ final class PhoneAgent: ObservableObject {
         if let n = value as? NSNumber { return CGFloat(n.doubleValue) }
         if let s = value as? String, let d = Double(s) { return CGFloat(d) }
         return 0
+    }
+
+    // MARK: - Confirmation gate for sensitive controls
+
+    /// Labels that commit an action the owner may not want to make silently.
+    nonisolated(unsafe) private static let riskyWords = [
+        "send", "post", "publish", "pay", "buy", "purchase", "order", "checkout", "check out",
+        "delete", "remove", "erase", "uninstall", "log out", "sign out", "transfer", "subscribe",
+        "confirm", "slide to", "place order", "reply", "call", "share", "allow", "grant",
+        "إرسال", "ارسال", "نشر", "دفع", "شراء", "اشتر", "اطلب", "حذف", "مسح", "إزالة", "ازالة",
+        "إلغاء", "الغاء", "خروج", "تحويل", "تأكيد", "تاكيد", "اشتراك", "رد", "اتصال", "مشاركة", "سماح",
+    ]
+
+    /// Text under the point, if it looks like a send/pay/delete-style control.
+    nonisolated private static func riskyLabel(at point: CGPoint, imageSize: CGSize,
+                                               screenshot: Data) async -> String? {
+        guard let source = CGImageSourceCreateWithData(screenshot as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              imageSize.width > 0, imageSize.height > 0 else { return nil }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.recognitionLanguages = ["en-US", "ar-SA"]
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try? handler.perform([request])
+        let nx = point.x / imageSize.width
+        let ny = 1 - point.y / imageSize.height
+        for observation in request.results ?? [] {
+            guard let text = observation.topCandidates(1).first?.string else { continue }
+            let box = observation.boundingBox.insetBy(dx: -0.025, dy: -0.035)
+            guard box.contains(CGPoint(x: nx, y: ny)) else { continue }
+            let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            if riskyWords.contains(where: { folded.contains($0.folding(options: [.diacriticInsensitive], locale: .current)) }) {
+                return text
+            }
+            return nil
+        }
+        return nil
+    }
+
+    private static let denyWords = ["no", "nope", "cancel", "stop", "don't", "dont", "never", "لا", "الغاء", "إلغاء", "توقف", "كلا"]
+    private static let allowWords = ["yes", "yeah", "yep", "ok", "okay", "sure", "allow", "confirm", "do it", "go ahead", "نعم", "ايوه", "أيوه", "أكيد", "اكيد", "موافق"]
+
+    /// Asks the owner (voice via HandsFree, or the answer field if the app is open)
+    /// and returns true only on a clear yes. Does not open this app, so the target
+    /// app stays in front and the approved tap still lands on the right screen.
+    @MainActor
+    private func askForConfirmation(_ question: String) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        for _ in 0..<3 {
+            let answer = (await waitForAnswer(question)).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            let words = answer.lowercased()
+            if Self.denyWords.contains(where: { words.contains($0) }) { return false }
+            if Self.allowWords.contains(where: { words.contains($0) }) { return true }
+        }
+        return false
     }
 
     nonisolated private static func compact(_ args: [String: Any]) -> String {

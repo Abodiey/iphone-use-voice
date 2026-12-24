@@ -56,14 +56,18 @@ final class Connection: ObservableObject {
         blockedByCellular = false
         do {
             var notice = ""
+            if VPNMode.current == .wireGuard {
+                step = .working("Starting local relay…")
+                _ = try WireGuardTunnel.shared.start()
+            }
             if VPNMode.current == .builtIn {
                 step = .working("Starting VPN…")
                 do {
                     try await LoopbackVPN.start()
                 } catch let error as NSError where error.domain == NEVPNErrorDomain {
                     // No Network Extension entitlement (BUILTIN_VPN=NO build) or the VPN prompt was refused.
-                    VPNMode.current = .localDevVPN
-                    notice = "Built-in VPN unavailable (\(error.localizedDescription)), switched to LocalDevVPN.\n"
+                    VPNMode.current = .wireGuard
+                    notice = "Built-in VPN unavailable (\(error.localizedDescription)), switched to WireGuard.\n"
                 }
             }
 
@@ -93,9 +97,13 @@ final class Connection: ObservableObject {
                 defer { if cellularOnly { CellularShortcut.turnOn() } }
                 do {
                     try await Task.detached(priority: .userInitiated) { try DeviceSession.shared.startTunnel() }.value
-                } catch where VPNMode.current == .localDevVPN && (error as NSError).code != -9 {
+                } catch let error as NSError where VPNMode.current == .wireGuard && error.code != -9 {
                     throw NSError(domain: "iPhoneUse", code: -21, userInfo: [
-                        NSLocalizedDescriptionKey: notice + "Can't reach this iPhone. Install LocalDevVPN from the App Store, turn it on, then Reconnect.",
+                        NSLocalizedDescriptionKey: notice + "Can't reach this iPhone over WireGuard. Install WireGuard (free, App Store), import the profile from Phone Connection, turn the \"iPhone Use\" tunnel on, then Reconnect.",
+                    ])
+                } catch let error as NSError where VPNMode.current == .localDevVPN && error.code != -9 {
+                    throw NSError(domain: "iPhoneUse", code: -21, userInfo: [
+                        NSLocalizedDescriptionKey: notice + "Can't reach this iPhone. LocalDevVPN has been removed from the App Store; switch Phone Connection to WireGuard, then Reconnect.",
                     ])
                 }
             }
@@ -110,9 +118,14 @@ final class Connection: ObservableObject {
             step = .ready
         } catch {
             let nsError = error as NSError
-            let message = nsError.code == -9
-                ? "The pairing file is invalid or expired. Import a new one in Settings."
-                : "\(error.localizedDescription)\nTarget: \(RemotePairingPortResolver.lastAttemptDescription)"
+            let message: String
+            if nsError.code == -9 && VPNMode.current == .wireGuard {
+                message = "Can't reach this iPhone. Make sure WireGuard's tunnel is on, then Reconnect. If it is on, the pairing file may be invalid or expired."
+            } else if nsError.code == -9 {
+                message = "The pairing file is invalid or expired. Import a new one in Settings."
+            } else {
+                message = "\(error.localizedDescription)\nTarget: \(RemotePairingPortResolver.lastAttemptDescription)"
+            }
             appLog.error("Connection failed: \(message, privacy: .public)")
             step = .failed(message)
         }
@@ -134,16 +147,17 @@ final class Connection: ObservableObject {
     }
 }
 
-/// What routes 10.7.0.1 back to this phone: our TunnelProvider/, or the LocalDevVPN app for
-/// builds that can't sign the Network Extension entitlement (free Apple ID, `BUILTIN_VPN=NO`).
+/// What routes 10.7.0.1 back to this phone: our TunnelProvider/, the App Store
+/// WireGuard app talking to a relay in this app (free Apple ID builds), or the
+/// removed LocalDevVPN app (kept only for phones that already have it).
 enum VPNMode: String, CaseIterable {
-    case builtIn, localDevVPN
+    case wireGuard, builtIn, localDevVPN
 
     static let key = "vpnMode"
     static let localDevVPNURL = URL(string: "https://apps.apple.com/app/localdevvpn/id6755608044")!
 
     static var current: VPNMode {
-        get { UserDefaults.standard.string(forKey: key).flatMap(VPNMode.init) ?? .builtIn }
+        get { UserDefaults.standard.string(forKey: key).flatMap(VPNMode.init) ?? .wireGuard }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
     }
 }
