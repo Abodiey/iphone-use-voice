@@ -247,6 +247,25 @@ struct AgentView: View {
         return voice.state == .idle && hasPrompt
     }
 
+    @ViewBuilder
+    private var composerMic: some View {
+        if composerEnabled && !handsFree.isOn {
+            MicButton(voice: voice, enabled: llm.voiceAvailable) { finishVoice(send: $0) }
+        }
+    }
+
+    private var composerSend: some View {
+        Button(action: send) {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(Color(.systemBackground))
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(canSend ? Color.primary : Color.secondary.opacity(0.4)))
+        }
+        .disabled(!canSend)
+        .accessibilityLabel(agent.question == nil ? "Send" : "Send answer")
+    }
+
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
             if voice.state == .idle {
@@ -258,18 +277,8 @@ struct AgentView: View {
             } else {
                 Waveform(meter: voice.meter, transcribing: voice.state == .transcribing)
             }
-            if composerEnabled && !handsFree.isOn {
-                MicButton(voice: voice, enabled: llm.voiceAvailable) { finishVoice(send: $0) }
-            }
-            Button(action: send) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Color(.systemBackground))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(canSend ? Color.primary : Color.secondary.opacity(0.4)))
-            }
-            .disabled(!canSend)
-            .accessibilityLabel(agent.question == nil ? "Send" : "Send answer")
+            composerMic
+            composerSend
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 10)
