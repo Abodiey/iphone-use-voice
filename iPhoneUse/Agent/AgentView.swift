@@ -249,7 +249,7 @@ struct AgentView: View {
 
     @ViewBuilder
     private var composerMic: some View {
-        if composerEnabled && !handsFree.isOn {
+        if composerEnabled && !handsFree.isOn && llm.voiceAvailable {
             MicButton(voice: voice, enabled: llm.voiceAvailable) { finishVoice(send: $0) }
         }
     }

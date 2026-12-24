@@ -72,6 +72,7 @@ final class Connection: ObservableObject {
             }
 
             step = .working("Connecting to this iPhone…")
+            Self.debugLog("connect: begin (wireGuard relay: \(VPNMode.current == .wireGuard ? WireGuardTunnel.shared.diagnostics() : "n/a"))")
             // Keep a tunnel that still answers: on cellular only, iOS refuses new
             // connections to the VPN peer but leaves established ones alone.
             let alive = await Task.detached(priority: .userInitiated) {
@@ -95,27 +96,55 @@ final class Connection: ObservableObject {
                     step = .working("Connecting to this iPhone…")
                 }
                 defer { if cellularOnly { CellularShortcut.turnOn() } }
-                do {
-                    try await Task.detached(priority: .userInitiated) { try DeviceSession.shared.startTunnel() }.value
-                } catch let error as NSError where VPNMode.current == .wireGuard && error.code != -9 {
-                    throw NSError(domain: "iPhoneUse", code: -21, userInfo: [
-                        NSLocalizedDescriptionKey: notice + "Can't reach this iPhone over WireGuard. Install WireGuard (free, App Store), import the profile from Phone Connection, turn the \"iPhone Use\" tunnel on, then Reconnect.",
-                    ])
-                } catch let error as NSError where VPNMode.current == .localDevVPN && error.code != -9 {
-                    throw NSError(domain: "iPhoneUse", code: -21, userInfo: [
-                        NSLocalizedDescriptionKey: notice + "Can't reach this iPhone. LocalDevVPN has been removed from the App Store; switch Phone Connection to WireGuard, then Reconnect.",
-                    ])
+                var tunnelError: Error?
+                let attempts = VPNMode.current == .wireGuard ? 4 : 1
+                for attempt in 1...attempts {
+                    do {
+                        if attempt > 1 {
+                            step = .working("Connecting to this iPhone (retry \(attempt)/\(attempts))…")
+                        }
+                        try await Task.detached(priority: .userInitiated) { try DeviceSession.shared.startTunnel() }.value
+                        tunnelError = nil
+                        Self.debugLog("connect: startTunnel attempt \(attempt) ok")
+                        break
+                    } catch {
+                        tunnelError = error
+                        Self.debugLog("connect: startTunnel attempt \(attempt) failed: \(error.localizedDescription)")
+                        if attempt < attempts, VPNMode.current == .wireGuard {
+                            // The App Store WireGuard tunnel only handshakes when it sees
+                            // traffic and retries every ~5 s; the first SYN can be dropped
+                            // while the loopback relay is coming up. Give it another try.
+                            try? await Task.sleep(for: .seconds(Double(attempt)))
+                        }
+                    }
+                }
+                if let tunnelError {
+                    let error = tunnelError as NSError
+                    if VPNMode.current == .wireGuard && error.code != -9 {
+                        throw NSError(domain: "iPhoneUse", code: -21, userInfo: [
+                            NSLocalizedDescriptionKey: notice + "Can't reach this iPhone over WireGuard. Install WireGuard (free, App Store), import the profile from Phone Connection, turn the \"iPhone Use\" tunnel on, then Reconnect.",
+                        ])
+                    } else if VPNMode.current == .localDevVPN && error.code != -9 {
+                        throw NSError(domain: "iPhoneUse", code: -21, userInfo: [
+                            NSLocalizedDescriptionKey: notice + "Can't reach this iPhone. LocalDevVPN has been removed from the App Store; switch Phone Connection to WireGuard, then Reconnect.",
+                        ])
+                    } else {
+                        throw tunnelError
+                    }
                 }
             }
 
             if !DeveloperDiskImageService.filesAreReady {
                 step = .working("Downloading developer disk image…")
+                Self.debugLog("ddi: downloading missing files")
                 try await DeveloperDiskImageService.shared.downloadMissingFiles()
+                Self.debugLog("ddi: download complete")
             }
             step = .working("Mounting developer disk image…")
             try await Task.detached(priority: .userInitiated) { try Self.mountDDIIfNeeded() }.value
 
             step = .ready
+            Self.debugLog("connect: ready")
         } catch {
             let nsError = error as NSError
             let message: String
@@ -131,10 +160,34 @@ final class Connection: ObservableObject {
         }
     }
 
+    nonisolated private static let connectionLogLock = NSLock()
+
+    nonisolated static func debugLog(_ message: String) {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let line = "\(stamp) \(message)\n"
+        connectionLogLock.lock()
+        defer { connectionLogLock.unlock() }
+        let url = URL.documentsDirectory.appending(path: "connection.log")
+        guard let data = line.data(using: .utf8) else { return }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+            try? handle.close()
+        } else {
+            try? data.write(to: url, options: .atomic)
+        }
+        appLog.notice("\(message, privacy: .public)")
+    }
+
     nonisolated private static func mountDDIIfNeeded() throws {
         let device = DeviceSession.shared
-        if try device.isDeveloperDiskImageMounted() { return }
+        debugLog("ddi: checking mounted state")
+        if try device.isDeveloperDiskImageMounted() {
+            debugLog("ddi: already mounted")
+            return
+        }
         let directory = DeveloperDiskImageService.directoryURL
+        debugLog("ddi: installing \(DeveloperDiskImageService.usesCryptexDDI ? "cryptex" : "personalized")")
         if DeveloperDiskImageService.usesCryptexDDI {
             try device.installCryptexDDI(from: directory.path)
         } else {
@@ -144,6 +197,7 @@ final class Connection: ObservableObject {
                 manifestPath: directory.appendingPathComponent("BuildManifest.plist").path
             )
         }
+        debugLog("ddi: install call returned")
     }
 }
 

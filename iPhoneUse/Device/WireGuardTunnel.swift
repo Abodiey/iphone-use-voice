@@ -259,6 +259,16 @@ final class WireGuardRelay: @unchecked Sendable {
         }
     }
 
+    /// True once the UDP socket is bound and, after a restart, the old one is closed.
+    func waitUntilReady(timeout: TimeInterval = 2.5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if queue.sync(execute: { source != nil && !restarting }) { return true }
+            usleep(20_000)
+        }
+        return queue.sync { source != nil }
+    }
+
     func diagnostics() -> String {
         queue.sync {
             let peer = responder.lastHandshake.map { "\(Int(Date().timeIntervalSince($0)))s ago" } ?? "never"
@@ -344,7 +354,12 @@ final class WireGuardTunnel {
             relay = WireGuardRelay(keys: keys)
         }
         relay?.restart()
+        _ = relay?.waitUntilReady()
         return relay?.diagnostics() ?? "relay starting"
+    }
+
+    func diagnostics() -> String {
+        relay?.diagnostics() ?? "relay not started"
     }
 
     func configuration() throws -> String {

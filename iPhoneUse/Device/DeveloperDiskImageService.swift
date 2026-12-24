@@ -118,10 +118,11 @@ final class DeveloperDiskImageService {
     }
 
     private static var mountMethod: DDIMountMethod {
-        let version = ProcessInfo.processInfo.operatingSystemVersion
-        return version.majorVersion > 26 || (version.majorVersion == 26 && version.minorVersion >= 4)
-            ? .cryptex
-            : .personalized
+        // iOS 26.7 on this iPhone accepts the personalized DMG over mobile_image_mounter,
+        // while the cryptexd install path stalled the app on "Mounting developer disk
+        // image...". The PC's pymobiledevice3 also chose the personalized DMG here
+        // (uses_cryptex_image returned false), so use it deterministically.
+        return .personalized
     }
 
     private static let mountMethodURL = directoryURL.appendingPathComponent("MountMethod")
