@@ -23,11 +23,11 @@ jobs:
           xcrun -sdk iphoneos --show-sdk-version
           uname -m
 
-      - name: Fetch the prebuilt idevice library
+      - name: Build the patched idevice library
         run: |
-          mkdir -p iPhoneUse/idevice
-          curl -fL --retry 3 -o iPhoneUse/idevice/libidevice_ffi.a \
-            https://github.com/EliotAndres/iphone-use-app/releases/download/v0.2/libidevice_ffi.a
+          rustup --version || true
+          rustup target add aarch64-apple-ios
+          bash scripts/build-idevice.sh
           ls -lh iPhoneUse/idevice/libidevice_ffi.a
 
       - name: Build (unsigned, no VPN extension)
