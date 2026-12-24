@@ -72,7 +72,7 @@ final class Connection: ObservableObject {
             }
 
             step = .working("Connecting to this iPhone…")
-            Self.debugLog("connect: begin (wireGuard relay: \(VPNMode.current == .wireGuard ? WireGuardTunnel.shared.diagnostics() : "n/a"))")
+            Self.debugLog("connect: begin (wireGuard relay: \(VPNMode.current == .wireGuard ? WireGuardTunnel.shared.diagnostics : "n/a"))")
             // Keep a tunnel that still answers: on cellular only, iOS refuses new
             // connections to the VPN peer but leaves established ones alone.
             let alive = await Task.detached(priority: .userInitiated) {

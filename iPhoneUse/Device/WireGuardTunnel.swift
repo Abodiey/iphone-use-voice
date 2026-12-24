@@ -358,10 +358,6 @@ final class WireGuardTunnel {
         return relay?.diagnostics() ?? "relay starting"
     }
 
-    func diagnostics() -> String {
-        relay?.diagnostics() ?? "relay not started"
-    }
-
     func configuration() throws -> String {
         try start()
         guard let keys else {
