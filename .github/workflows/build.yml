@@ -4,6 +4,11 @@ name: Build unsigned IPA
 # so no Mac is needed. Sign and install the artifact with iloader/SideStore.
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label (macos-15, macos-26, macos-26-intel, xcode-27)
+        default: macos-15
+        required: false
   push:
     branches: [main, master]
 
@@ -12,7 +17,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
