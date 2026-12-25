@@ -113,8 +113,9 @@ final class LLMSettings: ObservableObject {
            defaults.string(forKey: "agentSystemPromptVersion") == Self.defaultSystemPromptVersion {
             systemPrompt = saved
         } else {
-            systemPrompt = Self.defaultSystemPrompt
-            defaults.set(systemPrompt, forKey: "agentSystemPrompt")
+            let prompt = Self.defaultSystemPrompt
+            systemPrompt = prompt
+            defaults.set(prompt, forKey: "agentSystemPrompt")
             defaults.set(Self.defaultSystemPromptVersion, forKey: "agentSystemPromptVersion")
         }
         apiKey = Keychain.get("apiKey.\(provider.rawValue)") ?? ""
