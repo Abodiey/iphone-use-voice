@@ -266,17 +266,22 @@ struct AgentView: View {
         .accessibilityLabel(agent.question == nil ? "Send" : "Send answer")
     }
 
+    @ViewBuilder
+    private var composerField: some View {
+        if voice.state == .idle {
+            TextField(agent.question == nil ? "Ask anything" : "Answer", text: $prompt, axis: .vertical)
+                .lineLimit(1...6)
+                .focused($composerFocused)
+                .frame(minHeight: 34)
+                .padding(.leading, 6)
+        } else {
+            Waveform(meter: voice.meter, transcribing: voice.state == .transcribing)
+        }
+    }
+
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            if voice.state == .idle {
-                TextField(agent.question == nil ? "Ask anything" : "Answer", text: $prompt, axis: .vertical)
-                    .lineLimit(1...6)
-                    .focused($composerFocused)
-                    .frame(minHeight: 34)
-                    .padding(.leading, 6)
-            } else {
-                Waveform(meter: voice.meter, transcribing: voice.state == .transcribing)
-            }
+            composerField
             composerMic
             composerSend
         }
