@@ -55,7 +55,7 @@ final class PhoneAgent: ObservableObject {
     private var task: Task<Void, Never>?
     private var steeringQueue: [String] = []
     private var activity: Activity<AgentActivityAttributes>?
-    private var activityState = AgentActivityAttributes.ContentState(step: 0, line: "Starting", running: true)
+    private var activityState = AgentActivityAttributes.ContentState(step: 0, line: "Starting", running: true, prompt: "", listening: false)
 
     private static let historyLimit = 50
     nonisolated private static let logURL = URL.documentsDirectory.appending(path: "agent.log")
@@ -87,7 +87,7 @@ final class PhoneAgent: ObservableObject {
         }
         saveLiveRun()
         startKeepAlive()
-        startActivity(prompt: prompt)
+        ensureActivity(prompt: prompt)
         task = Task { [weak self] in
             guard let self else { return }
             let outcome: String
@@ -114,7 +114,7 @@ final class PhoneAgent: ObservableObject {
             if !Task.isCancelled { AudioServicesPlaySystemSound(outcome.hasPrefix("done: ") ? 1520 : 1521) }
             stopKeepAlive()
             isRunning = false
-            endActivity()
+            finishActivity(outcome: outcome)
         }
     }
 
@@ -216,37 +216,105 @@ final class PhoneAgent: ObservableObject {
         BackgroundLocationManager.shared.requestStop()
     }
 
-    // Lock Screen / Dynamic Island mirror of the log. At most one: any leftover
-    // activity (from a crash or an earlier run) is ended before a new one starts.
-    private func startActivity(prompt: String) {
+    // Lock Screen / Dynamic Island mirror of the log. iOS only lets an app create a
+    // Live Activity while it is in the foreground, so HandsFree opens one when Talk
+    // is tapped; tasks started later (even after an early app launch) reuse it.
+    private func requestActivityIfNeeded(prompt: String) -> Bool {
+        if let activity, activity.activityState == .active || activity.activityState == .stale {
+            activityState.prompt = prompt
+            return true
+        }
         for old in Activity<AgentActivityAttributes>.activities {
             Task { await old.end(nil, dismissalPolicy: .immediate) }
         }
-        activityState = .init(step: 0, line: "Starting", running: true)
+        var state = AgentActivityAttributes.ContentState(step: 0, line: "Starting", running: true, prompt: prompt, listening: false)
         do {
-            activity = try Activity.request(
+            let requested = try Activity.request(
                 attributes: AgentActivityAttributes(prompt: prompt, startedAt: .now),
-                content: ActivityContent(state: activityState, staleDate: nil)
+                content: ActivityContent(state: state, staleDate: nil)
             )
+            activity = requested
+            activityState = state
+            Connection.debugLog("activity: requested \(requested.id)")
+            return true
         } catch {
             appLog.error("Live Activity failed to start: \(error.localizedDescription, privacy: .public)")
+            Connection.debugLog("activity: request failed: \(error.localizedDescription)")
+            state.line = "Starting"
+            activityState = state
+            return false
         }
     }
 
-    private func updateActivity(line: String, step: Int?) {
+    private func ensureActivity(prompt: String) {
+        if let activity, activity.activityState == .active || activity.activityState == .stale {
+            activityState.prompt = prompt
+            activityState.running = true
+            activityState.listening = false
+            activityState.step = 0
+            activityState.line = "Starting"
+            pushActivityState()
+            return
+        }
+        guard requestActivityIfNeeded(prompt: prompt) else { return }
+        activityState.running = true
+        activityState.listening = false
+        activityState.step = 0
+        activityState.line = "Starting"
+        pushActivityState()
+    }
+
+    private func pushActivityState() {
         guard let activity else { return }
-        activityState.line = line
-        if let step { activityState.step = step }
         let content = ActivityContent(state: activityState, staleDate: nil)
         Task { await activity.update(content) }
     }
 
-    private func endActivity() {
+    private func updateActivity(line: String, step: Int?) {
+        guard activity != nil else { return }
+        activityState.line = line
+        if let step { activityState.step = step }
+        pushActivityState()
+    }
+
+    /// Called by HandsFree.start() while the app is foreground. Keeps one Live
+    /// Activity alive for the whole hands-free session, showing the current line.
+    func beginListeningActivity() {
+        if activity == nil || !(activity?.activityState == .active || activity?.activityState == .stale) {
+            guard requestActivityIfNeeded(prompt: "Hands-free") else { return }
+        }
+        activityState.prompt = "Hands-free"
+        activityState.running = false
+        activityState.listening = true
+        activityState.step = 0
+        activityState.line = "Listening…"
+        pushActivityState()
+    }
+
+    func endListeningActivity() {
         guard let activity else { return }
         activityState.running = false
+        activityState.listening = false
+        activityState.line = "Stopped"
         let content = ActivityContent(state: activityState, staleDate: nil)
         self.activity = nil
-        Task { await activity.end(content, dismissalPolicy: .after(.now.addingTimeInterval(12))) }
+        Task { await activity.end(content, dismissalPolicy: .immediate) }
+    }
+
+    private func finishActivity(outcome: String) {
+        guard let activity else { return }
+        activityState.running = false
+        activityState.step = 0
+        activityState.line = Self.uiLine(outcome)
+        let stillListening = HandsFree.shared.isOn
+        activityState.listening = stillListening
+        let content = ActivityContent(state: activityState, staleDate: nil)
+        if stillListening {
+            Task { await activity.update(content) }
+        } else {
+            self.activity = nil
+            Task { await activity.end(content, dismissalPolicy: .after(.now.addingTimeInterval(12))) }
+        }
     }
 
     /// Test hook, no LLM: "open com.apple.Preferences; wait 2; tap 0.26 0.2; shot a".
@@ -415,7 +483,14 @@ final class PhoneAgent: ObservableObject {
                   let function = call["function"] as? [String: Any],
                   let name = function["name"] as? String,
                   let callID = call["id"] as? String else {
-                await say("model replied without an action: \(reply["content"] as? String ?? "")")
+                let text = (reply["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    // Models sometimes answer in plain text instead of calling done;
+                    // finish immediately instead of burning another model round-trip.
+                    await say("done: \(text)", step: step, as: .assistant, text: text)
+                    return "done: \(text)"
+                }
+                await say("model replied without an action")
                 messages.append(["role": "user", "content": "Call exactly one tool."])
                 continue
             }
@@ -470,7 +545,7 @@ final class PhoneAgent: ObservableObject {
                 await say(result)
             }
             messages.append(["role": "tool", "tool_call_id": callID, "content": result])
-            try? await Task.sleep(for: .milliseconds(name == "open_app" ? 2000 : 1000))
+            try? await Task.sleep(for: .milliseconds(name == "open_app" ? 850 : 250))
         }
         return "gave up after \(config.maxSteps) steps"
     }

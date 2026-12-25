@@ -23,11 +23,11 @@ struct AgentLiveActivity: Widget {
                         .font(.caption.bold())
                     StopButton(context: context)
                 }
-                Text(context.attributes.prompt)
+                Text(context.state.prompt)
                     .font(.headline)
                     .lineLimit(2)
                 HStack(alignment: .top, spacing: 8) {
-                    VoiceBars(active: context.state.running)
+                    VoiceBars(active: context.state.running || context.state.listening)
                     Text(context.state.line)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -50,11 +50,11 @@ struct AgentLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(context.attributes.prompt)
+                        Text(context.state.prompt)
                             .font(.subheadline.bold())
                             .lineLimit(1)
                         HStack(alignment: .top, spacing: 8) {
-                            VoiceBars(active: context.state.running)
+                            VoiceBars(active: context.state.running || context.state.listening)
                             Text(context.state.line)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -64,10 +64,10 @@ struct AgentLiveActivity: Widget {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } compactLeading: {
-                Image(systemName: context.state.running ? "waveform" : "checkmark")
-                    .foregroundStyle(context.state.running ? Color.orange : Color.green)
+                Image(systemName: compactIcon(context))
+                    .foregroundStyle(compactTint(context))
             } compactTrailing: {
-                Text(context.state.running ? compactLine(context.state.line) : "Done")
+                Text(compactText(context))
                     .font(.caption2)
                     .lineLimit(1)
                     .frame(maxWidth: 56)
@@ -76,6 +76,23 @@ struct AgentLiveActivity: Widget {
             }
         }
     }
+}
+
+private func compactIcon(_ context: ActivityViewContext<AgentActivityAttributes>) -> String {
+    if context.state.running { return "waveform" }
+    if context.state.listening { return "mic.fill" }
+    return "checkmark"
+}
+
+private func compactTint(_ context: ActivityViewContext<AgentActivityAttributes>) -> Color {
+    if context.state.running || context.state.listening { return .orange }
+    return .green
+}
+
+private func compactText(_ context: ActivityViewContext<AgentActivityAttributes>) -> String {
+    if context.state.running { return compactLine(context.state.line) }
+    if context.state.listening { return "Listening" }
+    return "Done"
 }
 
 private func compactLine(_ line: String) -> String {
@@ -91,6 +108,8 @@ private struct StatusText: View {
         if context.state.running {
             Text("Step \(context.state.step)")
                 .monospacedDigit()
+        } else if context.state.listening {
+            Text("Listening")
         } else {
             Text("Finished")
         }

@@ -7,6 +7,10 @@ struct AgentActivityAttributes: ActivityAttributes {
         var step: Int
         var line: String
         var running: Bool
+        /// Current task text; attributes are fixed at request time, so updates live here.
+        var prompt: String
+        /// True while the hands-free mic is open, including between tasks.
+        var listening: Bool
     }
 
     var prompt: String

@@ -229,6 +229,7 @@ final class HandsFree: ObservableObject {
         isOn = true
         wasRunning = PhoneAgent.shared.isRunning
         voiceRunID = nil
+        PhoneAgent.shared.beginListeningActivity()
         submittedForCurrent = false
         bargeQueued = false
         pendingBarge = nil
@@ -272,6 +273,7 @@ final class HandsFree: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         BackgroundAudioManager.shared.suspended = false
         PhoneAgent.shared.stop()
+        PhoneAgent.shared.endListeningActivity()
         clearTurn()
         caption = ""
         transcript = ""
@@ -444,7 +446,7 @@ final class HandsFree: ObservableObject {
         // While the agent works, speech steers the same run (no new session and
         // no silent stop/restart): the loop picks the message up before its next step.
         if PhoneAgent.shared.isRunning && PhoneAgent.shared.question == nil && !isSpeaking {
-            if quiet > 0.9, !bargeQueued {
+            if quiet > 0.8, !bargeQueued {
                 bargeQueued = true
                 log("steer: \(text)")
                 PhoneAgent.shared.steer(text)
@@ -455,7 +457,7 @@ final class HandsFree: ObservableObject {
         }
         if isSpeaking { return }
 
-        let threshold = PhoneAgent.shared.question != nil ? 0.8 : 1.05
+        let threshold = PhoneAgent.shared.question != nil ? 0.7 : 0.85
         if quiet > threshold {
             finishTurnIfPossible(force: false)
         }
