@@ -391,7 +391,8 @@ final class PhoneAgent: ObservableObject {
             }
             if name == "ask_user_question" {
                 let question = args["question"] as? String ?? ""
-                if !HandsFree.shared.isOn {
+                let handsFreeOn = await MainActor.run { HandsFree.shared.isOn }
+                if !handsFreeOn {
                     try? device.agentLaunch(bundleID: Bundle.main.bundleIdentifier ?? "")
                 }
                 await say("question: \(question)", step: step, as: .assistant, text: question)
