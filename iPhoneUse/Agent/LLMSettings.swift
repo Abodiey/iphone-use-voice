@@ -143,7 +143,7 @@ final class LLMSettings: ObservableObject {
 
     var config: LLMConfig? {
         guard problem == nil, let url = URL(string: baseURL + "/chat/completions") else { return nil }
-        return LLMConfig(chatURL: url, apiKey: *** model: model.trimmingCharacters(in: .whitespaces),
+        return LLMConfig(chatURL: url, apiKey: apiKey, model: model.trimmingCharacters(in: .whitespaces),
                          maxSteps: max(1, maxSteps), systemPrompt: systemPrompt, fastTier: fastTier,
                          sessionID: sessionID)
     }
