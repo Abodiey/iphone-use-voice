@@ -350,7 +350,7 @@ final class PhoneAgent: ObservableObject {
         await MainActor.run { [entry] in
             self.log += stamped
             self.entries.append(entry)
-            self.updateActivity(line: thought ?? line, step: step)
+            self.updateActivity(line: thought ?? Self.uiLine(line), step: step)
             self.saveLiveRun()
         }
         if let handle = try? FileHandle(forWritingTo: Self.logURL) {
@@ -377,7 +377,8 @@ final class PhoneAgent: ObservableObject {
         do {
             try LiveScreen.shared.start(device)
         } catch {
-            await say("no live screen, using screenshots: \(error.localizedDescription)")
+            // Internal detail; keep it out of the visible transcript/caption.
+            appLog.notice("Live screen unavailable; using screenshots: \(error.localizedDescription, privacy: .public)")
         }
         defer { LiveScreen.shared.stop() }
 
@@ -512,6 +513,16 @@ final class PhoneAgent: ObservableObject {
         if let n = value as? NSNumber { return CGFloat(n.doubleValue) }
         if let s = value as? String, let d = Double(s) { return CGFloat(d) }
         return 0
+    }
+
+    /// Compact, human-readable text for the Dynamic Island / Live Activity.
+    nonisolated private static func uiLine(_ raw: String) -> String {
+        if raw.hasPrefix("done: ") { return "Done: \(raw.dropFirst(6))" }
+        if raw.hasPrefix("error: ") { return "Error: \(raw.dropFirst(7))" }
+        if raw.hasPrefix("task: ") { return "Starting…" }
+        var text = raw
+        if let range = text.range(of: "  (shot ") { text = String(text[..<range.lowerBound]) }
+        return text
     }
 
     // MARK: - Confirmation gate for sensitive controls

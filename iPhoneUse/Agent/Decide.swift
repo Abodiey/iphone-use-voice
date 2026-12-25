@@ -27,6 +27,12 @@ enum Decide {
     // ponytail: unsynchronized global, fine while decisions run one at a time; per-call results if they go parallel.
     nonisolated(unsafe) static var spent = 0.0
     nonisolated(unsafe) static var reasoningRequired: Set<String> = []
+    /// Transient transport failures worth retrying without surfacing an error.
+    static let transientErrors: Set<URLError.Code> = [
+        .timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost,
+        .cannotFindHost, .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff,
+        .callIsActive, .secureConnectionFailed, .resourceUnavailable,
+    ]
 
     /// The conversation a run starts with. Keep earlier text turns as context; the
     /// installed apps are not listed (706 apps were ~13k tokens a step); `open_app`
@@ -135,7 +141,20 @@ enum Decide {
         let noReasoning = config.noReasoning && !reasoningRequired.contains(config.model)
         if noReasoning { body["reasoning"] = ["effort": "none"] }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        var received: (Data, URLResponse)?
+        var lastNetworkError: Error?
+        for attempt in 0..<3 {
+            do {
+                received = try await URLSession.shared.data(for: request)
+                break
+            } catch let error as URLError where attempt < 2 && Self.transientErrors.contains(error.code) && !Task.isCancelled {
+                lastNetworkError = error
+                try? await Task.sleep(for: .milliseconds(600 * (attempt + 1)))
+            } catch {
+                throw error
+            }
+        }
+        guard let (data, response) = received else { throw lastNetworkError ?? URLError(.unknown) }
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard let message = ((json?["choices"] as? [[String: Any]])?.first?["message"]) as? [String: Any] else {
             let body = String(data: data, encoding: .utf8) ?? ""

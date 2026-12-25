@@ -24,7 +24,9 @@ struct LLMConfig: Sendable {
     var systemPrompt: String
     /// Ask OpenRouter for the fast service tier (faster, pricier) where the model has one.
     var fastTier = false
-    var noReasoning = false
+    /// Skip model-side reasoning tokens for faster tool calls; models that refuse
+    /// are retried with reasoning on and remembered in `Decide.reasoningRequired`.
+    var noReasoning = true
     /// One id per run, sent as x-opencode-session to OpenCode Go.
     var sessionID = UUID().uuidString
 }

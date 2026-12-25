@@ -26,10 +26,13 @@ struct AgentLiveActivity: Widget {
                 Text(context.attributes.prompt)
                     .font(.headline)
                     .lineLimit(2)
-                Text(context.state.line)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
+                HStack(alignment: .top, spacing: 8) {
+                    VoiceBars(active: context.state.running)
+                    Text(context.state.line)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                }
             }
             .padding()
         } dynamicIsland: { context in
@@ -50,23 +53,35 @@ struct AgentLiveActivity: Widget {
                         Text(context.attributes.prompt)
                             .font(.subheadline.bold())
                             .lineLimit(1)
-                        Text(context.state.line)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(3)
+                        HStack(alignment: .top, spacing: 8) {
+                            VoiceBars(active: context.state.running)
+                            Text(context.state.line)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(3)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } compactLeading: {
-                Image(systemName: "sparkles")
+                Image(systemName: context.state.running ? "waveform" : "checkmark")
+                    .foregroundStyle(context.state.running ? Color.orange : Color.green)
             } compactTrailing: {
-                Text(context.state.running ? "\(context.state.step)" : "✓")
-                    .monospacedDigit()
+                Text(context.state.running ? compactLine(context.state.line) : "Done")
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .frame(maxWidth: 56)
             } minimal: {
-                Image(systemName: "sparkles")
+                Image(systemName: "waveform")
             }
         }
     }
+}
+
+private func compactLine(_ line: String) -> String {
+    let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
+    if clean.isEmpty { return "…" }
+    return String(clean.prefix(12)) + (clean.count > 12 ? "…" : "")
 }
 
 private struct StatusText: View {
@@ -93,5 +108,23 @@ private struct StopButton: View {
             .tint(.red)
             .accessibilityLabel("Stop agent")
         }
+    }
+}
+
+/// Five little bars, orange while the agent is working / listening.
+private struct VoiceBars: View {
+    let active: Bool
+    private let heights: [CGFloat] = [6, 11, 16, 11, 6]
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 2) {
+            ForEach(heights.indices, id: \.self) { index in
+                Capsule()
+                    .fill(active ? Color.orange : Color.secondary.opacity(0.35))
+                    .frame(width: 2.5, height: active ? heights[index] : 4)
+            }
+        }
+        .frame(height: 18, alignment: .center)
+        .accessibilityHidden(true)
     }
 }
