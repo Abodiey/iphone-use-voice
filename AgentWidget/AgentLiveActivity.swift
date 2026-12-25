@@ -15,7 +15,7 @@ struct AgentLiveActivity: Widget {
         ActivityConfiguration(for: AgentActivityAttributes.self) { context in
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
-                    Label("iphone-use-app", systemImage: "sparkles")
+                    Label("iPhone Use", systemImage: "sparkles")
                         .font(.caption.bold())
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -29,13 +29,13 @@ struct AgentLiveActivity: Widget {
                 Text(context.state.line)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(3)
             }
             .padding()
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label("iphone-use-app", systemImage: "sparkles")
+                    Label("iPhone Use", systemImage: "sparkles")
                         .font(.headline)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
@@ -53,7 +53,7 @@ struct AgentLiveActivity: Widget {
                         Text(context.state.line)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(2)
+                            .lineLimit(3)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

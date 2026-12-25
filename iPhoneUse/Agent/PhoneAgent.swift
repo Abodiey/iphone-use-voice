@@ -48,18 +48,24 @@ final class PhoneAgent: ObservableObject {
     @Published private(set) var question: String?
     private var answerWaiter: CheckedContinuation<String, Never>?
     @Published private(set) var history: [RunRecord] = []
+    /// Text turns kept across runs so follow-ups do not start from zero.
+    @Published private(set) var conversation: [[String: String]] = []
     /// The run in progress, saved to history as it goes so a kill or reinstall mid-run keeps it.
     @Published private(set) var liveRun: RunRecord?
     private var task: Task<Void, Never>?
+    private var steeringQueue: [String] = []
     private var activity: Activity<AgentActivityAttributes>?
     private var activityState = AgentActivityAttributes.ContentState(step: 0, line: "Starting", running: true)
 
     private static let historyLimit = 50
     nonisolated private static let logURL = URL.documentsDirectory.appending(path: "agent.log")
     private static let historyURL = URL.documentsDirectory.appending(path: "history.json")
+    private static let conversationURL = URL.documentsDirectory.appending(path: "session.json")
+    private static let conversationLimit = 12
 
     private init() {
         history = (try? JSONDecoder().decode([RunRecord].self, from: Data(contentsOf: Self.historyURL))) ?? []
+        conversation = (try? JSONDecoder().decode([[String: String]].self, from: Data(contentsOf: Self.conversationURL))) ?? []
     }
 
     /// `continuing`: append to that earlier chat instead of starting one (a live voice call keeps
@@ -67,6 +73,7 @@ final class PhoneAgent: ObservableObject {
     func run(prompt: String, continuing id: RunRecord.ID? = nil) {
         guard !isRunning else { return }
         isRunning = true
+        steeringQueue.removeAll()
         let settings = LLMSettings.shared
         if let id, var earlier = history.first(where: { $0.id == id }) {
             earlier.outcome = "running"
@@ -92,13 +99,15 @@ final class PhoneAgent: ObservableObject {
                     outcome = "error: not connected: \(message)"
                 } else if let config = settings.config {
                     DeviceSession.shared.startHeartbeat()
-                    outcome = await loop(prompt: prompt, config: config) // nonisolated: runs off the main actor
+                    let previous = self.conversation
+                    outcome = await self.loop(prompt: prompt, config: config, previous: previous) // nonisolated: runs off the main actor
                     DeviceSession.shared.stopHeartbeat()
                 } else {
                     outcome = "error: invalid settings"
                 }
             }
             await say(outcome, as: .assistant, text: outcome.hasPrefix("done: ") ? String(outcome.dropFirst(6)) : outcome)
+            self.recordConversation(prompt: prompt, outcome: outcome)
             saveLiveRun(outcome: outcome)
             liveRun = nil
             // Pop on success, triple "nope" on failure; the user already knows when they hit Stop.
@@ -118,6 +127,39 @@ final class PhoneAgent: ObservableObject {
         question = nil
         answerWaiter?.resume(returning: text)
         answerWaiter = nil
+    }
+
+    /// Mid-run typed or spoken correction. It joins the current run instead of
+    /// cancelling it and starting a new session; when idle it starts a task.
+    func steer(_ text: String) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        if question != nil { answer(clean); return }
+        guard isRunning else { run(prompt: clean); return }
+        steeringQueue.append(clean)
+        Task { await self.say("steer: \(clean)", as: .user, text: clean) }
+    }
+
+    /// Called by the nonisolated loop on the main actor.
+    func takeSteering() -> [String] {
+        let pending = steeringQueue
+        steeringQueue.removeAll()
+        return pending
+    }
+
+    private func recordConversation(prompt: String, outcome: String) {
+        let reply: String
+        if outcome.hasPrefix("done: ") { reply = String(outcome.dropFirst(6)) }
+        else if outcome == "stopped" { return }
+        else if outcome.hasPrefix("error: ") { reply = "Could not complete: \(outcome.dropFirst(7))" }
+        else { reply = outcome }
+        guard !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        conversation.append(["role": "user", "content": prompt])
+        conversation.append(["role": "assistant", "content": reply])
+        if conversation.count > Self.conversationLimit {
+            conversation = Array(conversation.suffix(Self.conversationLimit))
+        }
+        try? JSONEncoder().encode(conversation).write(to: Self.conversationURL, options: .atomic)
     }
 
     private func waitForAnswer(_ text: String) async -> String {
@@ -204,7 +246,7 @@ final class PhoneAgent: ObservableObject {
         activityState.running = false
         let content = ActivityContent(state: activityState, staleDate: nil)
         self.activity = nil
-        Task { await activity.end(content, dismissalPolicy: .immediate) }
+        Task { await activity.end(content, dismissalPolicy: .after(.now.addingTimeInterval(12))) }
     }
 
     /// Test hook, no LLM: "open com.apple.Preferences; wait 2; tap 0.26 0.2; shot a".
@@ -308,7 +350,7 @@ final class PhoneAgent: ObservableObject {
         await MainActor.run { [entry] in
             self.log += stamped
             self.entries.append(entry)
-            self.updateActivity(line: line, step: step)
+            self.updateActivity(line: thought ?? line, step: step)
             self.saveLiveRun()
         }
         if let handle = try? FileHandle(forWritingTo: Self.logURL) {
@@ -321,7 +363,7 @@ final class PhoneAgent: ObservableObject {
     }
 
     /// Returns the outcome line for the history.
-    nonisolated private func loop(prompt: String, config: LLMConfig) async -> String {
+    nonisolated private func loop(prompt: String, config: LLMConfig, previous: [[String: String]]) async -> String {
         let device = DeviceSession.shared
         await say("task: \(prompt)", as: .user, text: prompt)
 
@@ -331,7 +373,7 @@ final class PhoneAgent: ObservableObject {
         } catch {
             return "error: no tunnel: \(error.localizedDescription)"
         }
-        var messages = Decide.firstMessages(task: prompt, config: config)
+        var messages = Decide.firstMessages(task: prompt, config: config, previous: previous)
         do {
             try LiveScreen.shared.start(device)
         } catch {
@@ -342,6 +384,11 @@ final class PhoneAgent: ObservableObject {
         for step in 1...config.maxSteps {
             if Task.isCancelled { return "stopped" }
             if Spend.exceeded { return "error: \(Spend.reachedMessage)" }
+            let steers = await MainActor.run { PhoneAgent.shared.takeSteering() }
+            for steer in steers {
+                await say("steer: \(steer)", as: .user, text: steer)
+                messages.append(["role": "user", "content": "Owner steering message while you work: \(steer). Apply it from the next screenshot and adapt now; do not restart the task."])
+            }
             let t0 = Date()
             let raw: Data
             do {
@@ -496,11 +543,20 @@ final class PhoneAgent: ObservableObject {
             guard let text = observation.topCandidates(1).first?.string else { continue }
             let box = observation.boundingBox.insetBy(dx: -0.025, dy: -0.035)
             guard box.contains(CGPoint(x: nx, y: ny)) else { continue }
-            let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-            if riskyWords.contains(where: { folded.contains($0.folding(options: [.diacriticInsensitive], locale: .current)) }) {
-                return text
+            let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Body copy like "For your security, do not share this code" is not a button.
+            guard clean.count <= 32 else { return nil }
+            let folded = clean.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            let lower = folded.lowercased()
+            guard !lower.contains("do not"), !lower.contains("don't"), !lower.contains("never") else { return nil }
+            let tokens = lower.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+            guard tokens.count <= 5 else { return nil }
+            let hit = riskyWords.contains { word in
+                let foldedWord = word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current).lowercased()
+                if foldedWord.contains(" ") { return lower.contains(foldedWord) }
+                return tokens.contains(foldedWord)
             }
-            return nil
+            return hit ? clean : nil
         }
         return nil
     }

@@ -119,6 +119,8 @@ final class HandsFree: ObservableObject {
     private var lastSpokenQuestion: String?
     private var currentSpeechText = ""
     private var wasRunning = false
+    /// One chat for this hands-free session; follow-up utterances continue it.
+    private var voiceRunID: UUID?
     private var cancellables = Set<AnyCancellable>()
 
     private var appIndex: [String: String] = [:] // normalized name -> bundle id
@@ -226,6 +228,7 @@ final class HandsFree: ObservableObject {
 
         isOn = true
         wasRunning = PhoneAgent.shared.isRunning
+        voiceRunID = nil
         submittedForCurrent = false
         bargeQueued = false
         pendingBarge = nil
@@ -246,6 +249,7 @@ final class HandsFree: ObservableObject {
     func stop() {
         guard isOn else { return }
         isOn = false
+        voiceRunID = nil
         isSpeaking = false
         currentSpeechText = ""
         synthesizer.stopSpeaking(at: .immediate)
@@ -437,16 +441,15 @@ final class HandsFree: ObservableObject {
         guard !text.isEmpty, let lastChange else { return }
         let quiet = Date().timeIntervalSince(lastChange)
 
-        // While the agent is working and not asking a question, speech keeps
-        // the microphone hot; after a short silence it redirects the agent.
+        // While the agent works, speech steers the same run (no new session and
+        // no silent stop/restart): the loop picks the message up before its next step.
         if PhoneAgent.shared.isRunning && PhoneAgent.shared.question == nil && !isSpeaking {
             if quiet > 0.9, !bargeQueued {
                 bargeQueued = true
-                pendingBarge = text
-                suppressNextOutcomeSpeech = true
-                submittedForCurrent = true
-                log("barge-in: \(text)")
-                PhoneAgent.shared.stop()
+                log("steer: \(text)")
+                PhoneAgent.shared.steer(text)
+                clearTurn()
+                resetRecognition(keepPrefix: false)
             }
             return
         }
@@ -485,8 +488,8 @@ final class HandsFree: ObservableObject {
         if let appName = earlyMatchedName, isPureOpenCommand(text, appName: appName) {
             submittedForCurrent = true
             log("early open only: \(text)")
+            caption = "Opened \(earlyAppName ?? appName)."
             clearTurn()
-            speak("Opened \(earlyAppName ?? appName).")
             return
         }
         submittedForCurrent = true
@@ -494,7 +497,8 @@ final class HandsFree: ObservableObject {
         clearTurn()
         resetRecognition(keepPrefix: false)
         submittedForCurrent = false
-        PhoneAgent.shared.run(prompt: text)
+        PhoneAgent.shared.run(prompt: text, continuing: voiceRunID)
+        voiceRunID = PhoneAgent.shared.liveRun?.id
     }
 
     private func clearTurn() {
@@ -539,21 +543,13 @@ final class HandsFree: ObservableObject {
         return false
     }
 
-    // MARK: Speaking
+    // MARK: Text status (TTS intentionally off; the mic must stay live)
 
     private func speak(_ text: String) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, isOn else { return }
-        if isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
         caption = clean
-        currentSpeechText = clean
-        log("speak: \(clean)")
-        resetRecognition(keepPrefix: false)
-        let utterance = AVSpeechUtterance(string: clean)
-        utterance.voice = AVSpeechSynthesisVoice(language: languageCode(for: clean))
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.94
-        isSpeaking = true
-        synthesizer.speak(utterance)
+        log("caption: \(clean)")
     }
 
     private func speechFinished(_ text: String) {
@@ -576,9 +572,10 @@ final class HandsFree: ObservableObject {
     private func questionChanged(_ question: String) {
         guard isOn, question != lastSpokenQuestion else { return }
         lastSpokenQuestion = question
-        submittedForCurrent = true
         clearTurn()
-        speak(question)
+        caption = question
+        log("question: \(question)")
+        resetRecognition(keepPrefix: false)
     }
 
     private func runningChanged(_ running: Bool) {
@@ -586,42 +583,27 @@ final class HandsFree: ObservableObject {
         wasRunning = running
         guard isOn else { return }
         if running && !was {
-            submittedForCurrent = true
             clearTurn()
             resetRecognition(keepPrefix: false)
             log("agent started")
             return
         }
         if !running && was {
-            if let pending = pendingBarge {
-                pendingBarge = nil
-                suppressNextOutcomeSpeech = false
-                submittedForCurrent = true
-                clearTurn()
-                resetRecognition(keepPrefix: false)
-                submittedForCurrent = false
-                log("redirect: \(pending)")
-                PhoneAgent.shared.run(prompt: pending)
-                return
-            }
             let outcome = PhoneAgent.shared.history.first?.outcome ?? ""
-            let speakThis = !suppressNextOutcomeSpeech
-            suppressNextOutcomeSpeech = false
             lastSpokenQuestion = nil
-            submittedForCurrent = true
             clearTurn()
             log("agent ended: \(outcome)")
-            if speakThis, !outcome.isEmpty {
-                let clean: String
-                if outcome.hasPrefix("done: ") { clean = String(outcome.dropFirst(6)) }
-                else if outcome.hasPrefix("error: ") { clean = "Sorry, \(outcome.dropFirst(7))." }
-                else if outcome == "stopped" { clean = "Stopped." }
-                else { clean = outcome }
-                speak(clean)
-            } else {
-                resetRecognition(keepPrefix: false)
-                submittedForCurrent = false
+            let clean: String
+            if outcome.hasPrefix("done: ") { clean = String(outcome.dropFirst(6)) }
+            else if outcome.hasPrefix("error: ") { clean = "Error: \(outcome.dropFirst(7))" }
+            else if outcome == "stopped" { clean = "Stopped." }
+            else { clean = outcome }
+            if !clean.isEmpty {
+                caption = clean
+                log("caption: \(clean)")
             }
+            resetRecognition(keepPrefix: false)
+            submittedForCurrent = false
         }
     }
 

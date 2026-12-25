@@ -17,6 +17,24 @@ struct RunAgentIntent: AppIntent {
     }
 }
 
+// Typed steering while a run is active: add this action to a Shortcut (for
+// example Ask for Input -> Steer Agent, on Back Tap or the Action Button). It
+// stays in the target app instead of foregrounding iPhone Use.
+struct SteerAgentIntent: AppIntent {
+    static let title: LocalizedStringResource = "Steer Agent"
+    static let description = IntentDescription("Send typed text to the running agent without opening the app.")
+    static let openAppWhenRun = false
+
+    @Parameter(title: "Message", requestValueDialog: "What should the agent do?")
+    var message: String
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        PhoneAgent.shared.steer(message)
+        return .result()
+    }
+}
+
 struct AgentShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(

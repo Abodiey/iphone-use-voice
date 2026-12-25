@@ -28,13 +28,18 @@ enum Decide {
     nonisolated(unsafe) static var spent = 0.0
     nonisolated(unsafe) static var reasoningRequired: Set<String> = []
 
-    /// The conversation a run starts with. The installed apps are not listed (706 apps were ~13k
-    /// tokens a step); `open_app` takes a name and `appBundleID` resolves it on the phone.
-    static func firstMessages(task: String, config: LLMConfig) -> [[String: Any]] {
-        [
-            ["role": "system", "content": config.systemPrompt],
-            ["role": "user", "content": "Task: \(task)"],
-        ]
+    /// The conversation a run starts with. Keep earlier text turns as context; the
+    /// installed apps are not listed (706 apps were ~13k tokens a step); `open_app`
+    /// takes a name and `appBundleID` resolves it on the phone.
+    static func firstMessages(task: String, config: LLMConfig, previous: [[String: String]] = []) -> [[String: Any]] {
+        var messages: [[String: Any]] = [["role": "system", "content": config.systemPrompt]]
+        for turn in previous {
+            if let role = turn["role"], let content = turn["content"], !content.isEmpty {
+                messages.append(["role": role, "content": content])
+            }
+        }
+        messages.append(["role": "user", "content": "Task: \(task)"])
+        return messages
     }
 
     /// Bundle id for an app name as the model wrote it: exact, then prefix, then substring

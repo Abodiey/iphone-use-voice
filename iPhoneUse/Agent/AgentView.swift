@@ -235,7 +235,7 @@ struct AgentView: View {
     }
 
     /// While running, the composer only answers the agent's question.
-    private var composerEnabled: Bool { !agent.isRunning || agent.question != nil }
+    private var composerEnabled: Bool { true }
 
     private var hasPrompt: Bool {
         !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -266,10 +266,15 @@ struct AgentView: View {
         .accessibilityLabel(agent.question == nil ? "Send" : "Send answer")
     }
 
+    private var composerPlaceholder: String {
+        if agent.question != nil { return "Answer" }
+        return agent.isRunning ? "Steer the agent…" : "Ask anything"
+    }
+
     @ViewBuilder
     private var composerField: some View {
         if voice.state == .idle {
-            TextField(agent.question == nil ? "Ask anything" : "Answer", text: $prompt, axis: .vertical)
+            TextField(composerPlaceholder, text: $prompt, axis: .vertical)
                 .lineLimit(1...6)
                 .focused($composerFocused)
                 .frame(minHeight: 34)
@@ -308,7 +313,11 @@ struct AgentView: View {
         guard canSend else { return }
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         openRun = nil
-        if agent.isRunning { agent.answer(text) } else { agent.run(prompt: text) }
+        if agent.isRunning {
+            if agent.question != nil { agent.answer(text) } else { agent.steer(text) }
+        } else {
+            agent.run(prompt: text)
+        }
         prompt = ""
         composerFocused = false
     }

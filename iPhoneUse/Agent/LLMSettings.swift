@@ -35,7 +35,9 @@ final class LLMSettings: ObservableObject {
     static let openRouterURL = "https://openrouter.ai/api/v1"
     /// OpenCode Go exposes an OpenAI-compatible endpoint at this base URL.
     static let defaultCustomURL = "https://opencode.ai/inference/go/openai/v1"
-    static let defaultModel = "deepseek-v4.1-flash-fast"
+    static let defaultModel = "glm-5.3-flash"
+    /// Bump to push a changed default prompt into an existing install.
+    static let defaultSystemPromptVersion = "2"
     /// The "Use …" buttons under the model row.
     static let quickModels = [(name: "Haiku", id: "anthropic/claude-haiku-5.5"), (name: "Sonnet", id: "anthropic/claude-sonnet-5.5")]
     /// Fast OpenRouter transcription models, first is the default.
@@ -51,13 +53,16 @@ final class LLMSettings: ObservableObject {
     You operate an iPhone on behalf of its owner. Every step you get a fresh screenshot and \
     must call exactly one tool. Coordinates are pixels in that screenshot (origin top-left). \
     Prefer open_app over hunting for icons. To type, first tap the text field so the keyboard \
-    is up, then call type (ASCII only; "\\n" presses return). Before acting, write one short \
-    sentence of reasoning. If you need information or a choice only the owner can give, call \
-    ask_user_question instead of guessing. Before sending a message, posting, paying, buying, \
-    deleting, uninstalling, logging out, or changing account or password settings, call \
-    ask_user_question with a short yes/no question describing exactly what you are about to do; \
-    continue only if the owner clearly answers yes. Call done when the task is complete or \
-    impossible, with a summary.
+    is up, then call type (ASCII only; "\\n" presses return). To scroll, swipe. Earlier user \
+    and assistant turns above are context from previous requests; keep continuity and do not \
+    repeat completed actions unless asked. If the owner sends a steering message while you \
+    work, apply it immediately from the next screenshot; do not restart the task from scratch. \
+    Do not call ask_user_question for routine choices you can make yourself; only ask when \
+    truly blocked or before sensitive actions. Before acting, write one short sentence of \
+    reasoning. Before sending a message, posting, paying, buying, deleting, uninstalling, \
+    logging out, or changing account or password settings, call ask_user_question with a short \
+    yes/no question describing exactly what you are about to do; continue only if the owner \
+    clearly answers yes. Call done when the task is complete or impossible, with a summary.
     """
 
     private let defaults = UserDefaults.standard
@@ -90,14 +95,28 @@ final class LLMSettings: ObservableObject {
 
     private var keychainAccount: String { "apiKey.\(provider.rawValue)" }
 
+    /// One stable id per install, sent as x-opencode-session so the provider can
+    /// group the conversation instead of seeing a new session on every run.
+    let sessionID: String
+
     private init() {
+        let storedSession = defaults.string(forKey: "agentSessionID") ?? UUID().uuidString
+        defaults.set(storedSession, forKey: "agentSessionID")
+        sessionID = storedSession
         let provider = LLMProvider(rawValue: defaults.string(forKey: "llmProvider") ?? "") ?? .custom
         self.provider = provider
         customURL = defaults.string(forKey: "llmCustomURL") ?? Self.defaultCustomURL
         model = defaults.string(forKey: "agentModelID") ?? Self.defaultModel
         maxSteps = defaults.object(forKey: "agentMaxSteps") as? Int ?? 40
         fastTier = defaults.bool(forKey: "llmFastTier")
-        systemPrompt = defaults.string(forKey: "agentSystemPrompt") ?? Self.defaultSystemPrompt
+        if let saved = defaults.string(forKey: "agentSystemPrompt"),
+           defaults.string(forKey: "agentSystemPromptVersion") == Self.defaultSystemPromptVersion {
+            systemPrompt = saved
+        } else {
+            systemPrompt = Self.defaultSystemPrompt
+            defaults.set(systemPrompt, forKey: "agentSystemPrompt")
+            defaults.set(Self.defaultSystemPromptVersion, forKey: "agentSystemPromptVersion")
+        }
         apiKey = Keychain.get("apiKey.\(provider.rawValue)") ?? ""
         voiceModel = defaults.string(forKey: "voiceModel") ?? Self.voiceModels[0]
         voiceLanguage = defaults.string(forKey: "voiceLanguage") ?? ""
@@ -124,8 +143,9 @@ final class LLMSettings: ObservableObject {
 
     var config: LLMConfig? {
         guard problem == nil, let url = URL(string: baseURL + "/chat/completions") else { return nil }
-        return LLMConfig(chatURL: url, apiKey: apiKey, model: model.trimmingCharacters(in: .whitespaces),
-                         maxSteps: max(1, maxSteps), systemPrompt: systemPrompt, fastTier: fastTier)
+        return LLMConfig(chatURL: url, apiKey: *** model: model.trimmingCharacters(in: .whitespaces),
+                         maxSteps: max(1, maxSteps), systemPrompt: systemPrompt, fastTier: fastTier,
+                         sessionID: sessionID)
     }
 
     /// Checks the key against the endpoint. OpenRouter's /key rejects bad keys; /models is public there.
