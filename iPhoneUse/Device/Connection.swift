@@ -81,7 +81,10 @@ final class Connection: ObservableObject {
             }.value
             if !alive {
                 let cellularOnly = await CellularShortcut.isCellularOnly()
-                if cellularOnly {
+                // WireGuard's On-Demand tunnel works on cellular; the LocalDevVPN era
+                // workaround of turning cellular data off would only break it.
+                let needsCellularWorkaround = cellularOnly && VPNMode.current != .wireGuard
+                if needsCellularWorkaround {
                     var turnedOff = false
                     if usesCellularShortcut || userInitiated {
                         step = .working("Turning cellular data off…")
@@ -95,7 +98,7 @@ final class Connection: ObservableObject {
                     }
                     step = .working("Connecting to this iPhone…")
                 }
-                defer { if cellularOnly { CellularShortcut.turnOn() } }
+                defer { if needsCellularWorkaround { CellularShortcut.turnOn() } }
                 var tunnelError: Error?
                 let attempts = VPNMode.current == .wireGuard ? 4 : 1
                 for attempt in 1...attempts {
