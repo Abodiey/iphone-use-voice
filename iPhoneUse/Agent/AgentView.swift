@@ -284,26 +284,31 @@ struct AgentView: View {
         }
     }
 
-    private var composer: some View {
+    private var composerRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
             composerField
             composerMic
             composerSend
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 10)
-        .padding(.leading, 8)
-        .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .onTapGesture { composerFocused = true }
-        .glass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .sensoryFeedback(.start, trigger: voice.state) { _, new in new == .recording }
-        .sensoryFeedback(.stop, trigger: voice.state) { old, _ in old == .recording }
-        .sensoryFeedback(.error, trigger: voice.error) { _, new in new != nil }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
-        .onChange(of: agent.question) { _, question in
-            if question != nil { openRun = nil; setMenu(false); composerFocused = true }
-        }
+    }
+
+    private var composerBody: some View {
+        composerRow
+            .padding(.horizontal, 6)
+            .padding(.vertical, 10)
+            .padding(.leading, 8)
+            .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .onTapGesture { composerFocused = true }
+            .glass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+    }
+
+    private var composer: some View {
+        composerBody
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+            .onChange(of: agent.question) { _, question in
+                if question != nil { openRun = nil; setMenu(false); composerFocused = true }
+            }
     }
 
     // Every run starts fresh for the model, so sending always opens the live chat.
