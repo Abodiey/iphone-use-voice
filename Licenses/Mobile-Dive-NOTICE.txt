@@ -1,0 +1,56 @@
+Mobile Dive
+Copyright 2026 PallavAg
+
+Original Mobile Dive code is licensed under the Apache License, Version 2.0, in LICENSE.
+Code published before this change, up to 1.0 (25), was released under the MIT license and
+stays available under it. Third-party parts keep their own licenses, listed below.
+The modified account, session and audio integration based on
+JuanQuenga/skydive-ios and cell-use retains its Apache 2.0 license.
+See iOS/App/Apache-2.0.txt and the original attribution below.
+For WebRTC and VoiceGlowKit, see the notices bundled under iOS/App.
+Instrument Sans is distributed with Website/public/OFL.txt.
+
+cell-use
+Copyright 2026 Raynan Wuyep and cell-use contributors.
+
+Original project code is licensed under the Apache License, Version 2.0.
+Third-party components retain their own licenses and copyright notices.
+See the license files in iOS/App and Docs/Licenses.
+
+Dive Browser
+Adapted from JuanQuenga/skydive-ios, revision 10456012c84261a648005dc594c07bde4c5a5370.
+https://github.com/JuanQuenga/skydive-ios
+The sign-in, account, WebRTC and audio integration was adapted first for the browser and then for Mobile Dive screen sharing.
+Original cell-use credits above. WebRTC from stasel/WebRTC 159.0.0.
+Dive Browser is an independent project, unaffiliated with OpenAI and Apple.
+
+
+The local recovery workflow draws on iCTRL, StikDebug and CellUse.
+https://github.com/OpenMinis/iCTRL
+https://github.com/StikDebug/StikDebug/blob/main/PAIRING.md
+https://github.com/Raynan00/cell-use
+
+Mobile Dive device control
+Mobile Dive uses the MIT-licensed developer connection sources identified
+in iOS/Vendor/README.md. See the included RoamRun and iphone-control
+licenses and third-party notices. CoreDevice pairing support uses idevice
+(see iOS/Vendor/RoamRun/RoamRunDevice/licenses/idevice.txt).
+
+Mobile Dive live
+Includes the MIT-licensed read-only device accessibility client from Derrors/iphone-control. See iOS/Vendor/Context/README.md and LICENSE. Uses the shared WebRTC, media and UI dependencies credited above.
+
+Mobile Dive developer support
+The local preparation module uses the pinned idevice library and the license
+in iOS/Vendor/RoamRun/RoamRunDevice/licenses/idevice.txt. Its optional
+webpki-roots dependency is covered by CDLA-Permissive-2.0, included in
+iOS/Vendor/Context/webpki-roots-LICENSE.txt.
+The image files belong to Apple. They are excluded from this project, its
+source package and the app. When a missing image is confirmed, setup offers
+an optional download from the community mirror at
+https://github.com/doronz88/DeveloperDiskImage/tree/03e4af735b4aed4139404f1ca3ad708033abca5a
+Apple's software terms apply separately to that download.
+
+Spoken replies use FluidAudio by FluidInference and Paradee-8M by Sahil Mahendrakar, distilled from Kokoro-82M by hexgrad, all under the Apache License 2.0. See iOS/App/DiveVoice-LICENSES.txt.
+
+Keyboard layouts are adapted from Unicode CLDR release 43, keyboards/osx.
+See iOS/App/Unicode-License.txt for the copyright notice and license.

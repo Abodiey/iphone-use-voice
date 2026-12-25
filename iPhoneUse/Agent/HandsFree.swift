@@ -715,8 +715,8 @@ struct HandsFreeBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Image(systemName: handsFree.isSpeaking ? "speaker.wave.2.fill" : agent.isRunning ? "gearshape.2.fill" : "waveform")
-                    .foregroundStyle(agent.isRunning || handsFree.isSpeaking ? .orange : .green)
+                LiveVoiceOrb(meter: handsFree.meter, live: handsFree.isOn)
+                    .frame(width: 42, height: 42)
                 Text(status).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Text(handsFree.locale == "ar-SA" ? "ع" : "EN").font(.caption2.monospaced()).foregroundStyle(.tertiary)

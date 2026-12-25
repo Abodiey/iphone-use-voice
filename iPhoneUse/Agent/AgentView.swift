@@ -35,7 +35,7 @@ struct AgentView: View {
                 // The mask reaches the screen edges, so the rounded corners follow the
                 // display's instead of clipping the toolbar buttons.
                 chat
-                    .background(Color(.systemBackground))
+                    .background(chatBackground)
                     .mask { RoundedRectangle(cornerRadius: offset > 0 ? 44 : 0, style: .continuous).ignoresSafeArea() }
                     .shadow(color: .black.opacity(offset > 0 ? 0.15 : 0), radius: 12)
                     .overlay {
@@ -86,6 +86,17 @@ struct AgentView: View {
                 agent.runScript(script)
             } else if let auto = launchArgs["agentPrompt"] as? String, !auto.isEmpty {
                 agent.run(prompt: auto)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var chatBackground: some View {
+        ZStack {
+            Color(.systemBackground)
+            if handsFree.isOn {
+                LiveVoiceEdge(meter: handsFree.meter)
+                    .ignoresSafeArea()
             }
         }
     }
@@ -188,6 +199,12 @@ struct AgentView: View {
     /// Starter prompts on a new chat, sitting just above the composer.
     private var suggestions: some View {
         VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Spacer()
+                AgentGlassBloom(size: 104, listening: handsFree.isOn && !agent.isRunning, visible: true)
+                Spacer()
+            }
+            .padding(.bottom, 6)
             ForEach(Self.suggestions, id: \.2) { icon, tint, text in
                 Button {
                     prompt = text

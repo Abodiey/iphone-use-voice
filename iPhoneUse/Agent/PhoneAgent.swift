@@ -270,11 +270,17 @@ final class PhoneAgent: ObservableObject {
         Task { await activity.update(content) }
     }
 
-    private func updateActivity(line: String, step: Int?) {
-        guard activity != nil else { return }
+    private func updateActivity(line: String, step: Int?, alert: String? = nil) {
+        guard let activity else { return }
         activityState.line = line
         if let step { activityState.step = step }
-        pushActivityState()
+        let content = ActivityContent(state: activityState, staleDate: nil)
+        let alertConfig = alert.map {
+            AlertConfiguration(title: "iPhone Use",
+                               body: LocalizedStringResource(stringLiteral: String($0.prefix(160))),
+                               sound: .default)
+        }
+        Task { await activity.update(content, alertConfiguration: alertConfig) }
     }
 
     /// Called by HandsFree.start() while the app is foreground. Keeps one Live
@@ -418,7 +424,16 @@ final class PhoneAgent: ObservableObject {
         await MainActor.run { [entry] in
             self.log += stamped
             self.entries.append(entry)
-            self.updateActivity(line: thought ?? Self.uiLine(line), step: step)
+            let display = thought ?? Self.uiLine(line)
+            let alertText: String?
+            if line.hasPrefix("question: ") {
+                alertText = "Question: \(line.dropFirst(10))"
+            } else if display.hasPrefix("Done: ") {
+                alertText = display
+            } else {
+                alertText = nil
+            }
+            self.updateActivity(line: display, step: step, alert: alertText)
             self.saveLiveRun()
         }
         if let handle = try? FileHandle(forWritingTo: Self.logURL) {
