@@ -200,7 +200,12 @@ final class Connection: ObservableObject {
                 manifestPath: directory.appendingPathComponent("BuildManifest.plist").path
             )
         }
-        debugLog("ddi: install call returned")
+        debugLog("ddi: install call returned; refreshing RSD handshake")
+        // The RSD handshake opened before the DDI was installed does not know the
+        // developer services (screenshots/HID); re-open it after mounting, otherwise
+        // the first task after a reboot fails with ServiceNotFound.
+        try device.startTunnel()
+        debugLog("ddi: tunnel refreshed")
     }
 }
 

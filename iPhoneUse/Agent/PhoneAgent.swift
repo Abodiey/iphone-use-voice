@@ -383,14 +383,17 @@ final class PhoneAgent: ObservableObject {
                       touches: touches.isEmpty ? nil : touches)
 
             if name == "done" {
-                try? device.agentLaunch(bundleID: Bundle.main.bundleIdentifier ?? "")
+                // Like Skydive, stay in whatever app the task ended in; the spoken
+                // summary (hands-free) or the Live Activity reports completion.
                 // Models sometimes put the answer in their message and leave the summary empty.
                 let summary = (args["summary"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? thought ?? ""
                 return "done: \(summary)"
             }
             if name == "ask_user_question" {
                 let question = args["question"] as? String ?? ""
-                try? device.agentLaunch(bundleID: Bundle.main.bundleIdentifier ?? "")
+                if !HandsFree.shared.isOn {
+                    try? device.agentLaunch(bundleID: Bundle.main.bundleIdentifier ?? "")
+                }
                 await say("question: \(question)", step: step, as: .assistant, text: question)
                 let answer = await waitForAnswer(question)
                 if Task.isCancelled { return "stopped" }
