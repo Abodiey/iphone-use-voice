@@ -609,6 +609,8 @@ final class PhoneAgent: ObservableObject {
     nonisolated private static func uiLine(_ raw: String) -> String {
         if raw.hasPrefix("done: ") { return "Done: \(raw.dropFirst(6))" }
         if raw.hasPrefix("error: ") { return "Error: \(raw.dropFirst(7))" }
+        if raw.hasPrefix("question: ") { return "Question: \(raw.dropFirst(10))" }
+        if raw.hasPrefix("confirm: ") { return "Confirm: \(raw.dropFirst(9))" }
         if raw.hasPrefix("task: ") { return "Starting…" }
         var text = raw
         if let range = text.range(of: "  (shot ") { text = String(text[..<range.lowerBound]) }

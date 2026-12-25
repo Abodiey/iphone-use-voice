@@ -57,6 +57,7 @@ struct VoiceEdge: View {
     @State private var engine = VoiceGlowEngine()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var colorScheme
 
     // Preserve the mobile preset's curved band and multicolour wash.
     // The cool palette keeps the light close to the small lens.
@@ -76,7 +77,8 @@ struct VoiceEdge: View {
             let size = CGSize(width: screen.size.width, height: height)
             let still = paused || phase != .active
             TimelineView(.animation(minimumInterval: 1.0/30, paused: still || reduceMotion)) { tick in
-                let config = VoiceGlowConfig(type: .mobile, options: Self.options, dark: true,
+                let dark = colorScheme == .dark
+                let config = VoiceGlowConfig(type: .mobile, options: Self.options, dark: dark,
                                              colorVariant: .colorful, cornerRadius: 55, reducedMotion: reduceMotion)
                 let frame = render(at: tick.date, size: size, config: config)
                 VoiceGlowLayers(frame: frame, config: config, size: size)
@@ -95,13 +97,13 @@ struct VoiceEdge: View {
         let gain = max(0, min(1, level))
         let input = VoiceGlowInput(level: gain * gain * 0.92, bands: nil,
                                    motion: .rest, active: true, mood: nil)
-        if reduceMotion { return Self.stillFrame }
+        if reduceMotion { return Self.stillFrame(dark: config.dark) }
         return engine.step(time: date.timeIntervalSinceReferenceDate, input: input, config: config, size: size)
     }
 
-    private static let stillFrame: VoiceGlowFrame = {
+    private static func stillFrame(dark: Bool) -> VoiceGlowFrame {
         let model = VoiceGlowEngine()
-        let config = VoiceGlowConfig(type: .mobile, options: Self.options, dark: true,
+        let config = VoiceGlowConfig(type: .mobile, options: options, dark: dark,
                                      colorVariant: .colorful, cornerRadius: 55, reducedMotion: true)
         let input = VoiceGlowInput(level: 0.26, bands: nil, motion: .rest, active: true, mood: nil)
         var frame = VoiceGlowFrame()
@@ -109,5 +111,5 @@ struct VoiceEdge: View {
             frame = model.step(time: Double(n)/20, input: input, config: config, size: CGSize(width: 390, height: 490))
         }
         return frame
-    }()
+    }
 }

@@ -189,9 +189,9 @@ enum AgentGlassArt {
                                   bytesPerRow: side * 4, space: cs,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         let colors = [
-            UIColor(red: 0.02, green: 0.03, blue: 0.20, alpha: 1).cgColor,
-            UIColor(red: 0.03, green: 0.26, blue: 0.68, alpha: 1).cgColor,
-            UIColor(red: 0.10, green: 0.72, blue: 0.82, alpha: 1).cgColor,
+            UIColor(red: 0.10, green: 0.28, blue: 0.85, alpha: 1).cgColor,
+            UIColor(red: 0.18, green: 0.62, blue: 0.95, alpha: 1).cgColor,
+            UIColor(red: 0.58, green: 0.88, blue: 1.0, alpha: 1).cgColor,
         ] as CFArray
         if let g = CGGradient(colorsSpace: cs, colors: colors, locations: [0, 0.55, 1]) {
             ctx.drawLinearGradient(g, start: CGPoint(x: 80, y: 40), end: CGPoint(x: 440, y: 470), options: [])
