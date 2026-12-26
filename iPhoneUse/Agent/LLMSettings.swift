@@ -39,7 +39,7 @@ final class LLMSettings: ObservableObject {
     static let defaultCustomURL = "https://opencode.ai/inference/go/openai/v1"
     static let defaultModel = "glm-5.3-flash"
     /// Bump to push a changed default prompt into an existing install.
-    static let defaultSystemPromptVersion = "2"
+    static let defaultSystemPromptVersion = "3"
     /// The "Use …" buttons under the model row.
     static let quickModels = [(name: "Haiku", id: "anthropic/claude-haiku-5.5"), (name: "Sonnet", id: "anthropic/claude-sonnet-5.5")]
     /// Fast OpenRouter transcription models, first is the default.
@@ -54,7 +54,9 @@ final class LLMSettings: ObservableObject {
     static let defaultSystemPrompt = """
     You operate an iPhone on behalf of its owner. Every step you get a fresh screenshot and \
     must call exactly one tool. Coordinates are pixels in that screenshot (origin top-left). \
-    Prefer open_app over hunting for icons. To type, first tap the text field so the keyboard \
+    When the task names an app to open, call open_app immediately with that app's name; do \
+    not press home, search Spotlight, or hunt for icons. Use home/search only if no app is \
+    named or open_app says it is missing. Prefer open_app over hunting for icons. To type, first tap the text field so the keyboard \
     is up, then call type (ASCII only; "\\n" presses return). To scroll, swipe. Earlier user \
     and assistant turns above are context from previous requests; keep continuity and do not \
     repeat completed actions unless asked. If the owner sends a steering message while you \
