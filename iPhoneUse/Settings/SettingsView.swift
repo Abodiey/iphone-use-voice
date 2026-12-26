@@ -61,11 +61,15 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    LabeledContent("Languages", value: "English + Arabic (automatic)")
+                    Picker("Hands-free language", selection: $handsFree.locale) {
+                        ForEach(HandsFree.localeChoices, id: \.self) { code in
+                            Text(code == "auto" ? HandsFree.autoLanguageLabel : (code == "ar-SA" ? "العربية (السعودية)" : "English (US)")).tag(code)
+                        }
+                    }
                 } header: {
                     Text("Hands-free Voice")
                 } footer: {
-                    Text("Tap the big orb to start or stop. English and Arabic are both heard automatically — no setting to switch — and replies stay on screen so the microphone never stops listening.")
+                    Text("Auto listens in your active language and automatically switches between English and Arabic on the next utterance. Tap the language pill while listening to lock EN or ع.")
                 }
 
                 Section {
