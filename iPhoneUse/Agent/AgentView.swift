@@ -533,6 +533,10 @@ private struct ChatList: View {
                 .accessibilityLabel(needsSetup ? "Settings, setup needed" : "Settings")
             }
             .padding(.horizontal, 20)
+            Text("iPhone Use v\(AppVersion.display)")
+                .font(.caption2.monospaced())
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, 20)
         }
         .padding(.vertical, 8)
         .frame(width: width, alignment: .leading)

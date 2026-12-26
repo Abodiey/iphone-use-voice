@@ -245,6 +245,18 @@ final class DeviceSession {
         self.heartbeat = nil
         DispatchQueue.global(qos: .utility).async { heartbeat?.stop() }
     }
+
+    /// Drop the cached tunnel and RSD handshake after a BrokenPipe/ServiceNotFound.
+    /// The next startTunnel() creates fresh handles, which is what recovers the
+    /// "no tunnel: ... channel closed" failures when the phone locks or WireGuard
+    /// re-handshakes mid-session.
+    func resetTunnel() {
+        stopHeartbeat()
+        tunnelLock.lock()
+        tunnel.free()
+        lastTunnelError = nil
+        tunnelLock.unlock()
+    }
 }
 
 /// Heartbeat marco/polo loop on its own tunnel.

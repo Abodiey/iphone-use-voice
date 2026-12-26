@@ -109,7 +109,7 @@ struct SettingsView: View {
                 Section("About") {
                     Link("GitHub", destination: Links.repo)
                     NavigationLink("Credits") { CreditsView() }
-                    LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+                    LabeledContent("Version", value: AppVersion.display)
                 }
             }
             .navigationTitle("Settings")

@@ -163,6 +163,19 @@ final class Connection: ObservableObject {
         }
     }
 
+    /// Called when an agent task hits a broken CoreDevice channel. Drops the stale
+    /// tunnel, reconnects, and lets the caller retry once.
+    func recoverAfterTunnelLoss() async {
+        Self.debugLog("connect: tunnel lost; resetting and reconnecting")
+        DeviceSession.shared.resetTunnel()
+        step = .idle
+        await connect(force: true)
+        if isReady {
+            DeviceSession.shared.startHeartbeat()
+            Self.debugLog("connect: recovered")
+        }
+    }
+
     nonisolated private static let connectionLogLock = NSLock()
 
     nonisolated static func debugLog(_ message: String) {

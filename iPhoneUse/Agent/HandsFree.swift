@@ -119,6 +119,8 @@ final class HandsFree: ObservableObject {
     private var lastSpokenQuestion: String?
     private var currentSpeechText = ""
     private var wasRunning = false
+    private var lastSteerText = ""
+    private var lastSteerAt = Date.distantPast
     /// One chat for this hands-free session; follow-up utterances continue it.
     private var voiceRunID: UUID?
     private var cancellables = Set<AnyCancellable>()
@@ -446,8 +448,24 @@ final class HandsFree: ObservableObject {
         // While the agent works, speech steers the same run (no new session and
         // no silent stop/restart): the loop picks the message up before its next step.
         if PhoneAgent.shared.isRunning && PhoneAgent.shared.question == nil && !isSpeaking {
-            if quiet > 0.8, !bargeQueued {
+            if quiet > 0.95, !bargeQueued {
                 bargeQueued = true
+                let words = normalized(text).split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+                let singleWordCommand = words.count == 1 && ["home", "back"].contains(String(words[0]))
+                if words.count < 2 && !singleWordCommand {
+                    // Fragments like "On", "Use", "TLC" are microphone noise, not steering.
+                    log("ignored fragment: \(text)")
+                    clearTurn()
+                    resetRecognition(keepPrefix: false)
+                    return
+                }
+                if text == lastSteerText, Date().timeIntervalSince(lastSteerAt) < 3 {
+                    clearTurn()
+                    resetRecognition(keepPrefix: false)
+                    return
+                }
+                lastSteerText = text
+                lastSteerAt = Date()
                 log("steer: \(text)")
                 PhoneAgent.shared.steer(text)
                 clearTurn()
@@ -457,7 +475,7 @@ final class HandsFree: ObservableObject {
         }
         if isSpeaking { return }
 
-        let threshold = PhoneAgent.shared.question != nil ? 0.7 : 0.85
+        let threshold = PhoneAgent.shared.question != nil ? 0.75 : 1.0
         if quiet > threshold {
             finishTurnIfPossible(force: false)
         }

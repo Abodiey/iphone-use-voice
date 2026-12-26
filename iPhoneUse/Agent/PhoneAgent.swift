@@ -74,6 +74,7 @@ final class PhoneAgent: ObservableObject {
         guard !isRunning else { return }
         isRunning = true
         steeringQueue.removeAll()
+        Connection.debugLog("app: v\(AppVersion.display) run started")
         let settings = LLMSettings.shared
         if let id, var earlier = history.first(where: { $0.id == id }) {
             earlier.outcome = "running"
@@ -450,11 +451,16 @@ final class PhoneAgent: ObservableObject {
         let device = DeviceSession.shared
         await say("task: \(prompt)", as: .user, text: prompt)
 
-        let apps: [String: String]
+        var apps: [String: String]
         do {
             apps = try device.getAllApps()
         } catch {
-            return "error: no tunnel: \(error.localizedDescription)"
+            await Connection.shared.recoverAfterTunnelLoss()
+            do {
+                apps = try device.getAllApps()
+            } catch {
+                return "error: no tunnel: \(error.localizedDescription)"
+            }
         }
         var messages = Decide.firstMessages(task: prompt, config: config, previous: previous)
         do {
@@ -474,11 +480,17 @@ final class PhoneAgent: ObservableObject {
                 messages.append(["role": "user", "content": "Owner steering message while you work: \(steer). Apply it from the next screenshot and adapt now; do not restart the task."])
             }
             let t0 = Date()
-            let raw: Data
+            var raw: Data
             do {
                 raw = try device.agentScreenshot()
             } catch {
-                return "error: screenshot failed: \(error.localizedDescription)"
+                await say("Reconnecting…")
+                await Connection.shared.recoverAfterTunnelLoss()
+                do {
+                    raw = try device.agentScreenshot()
+                } catch {
+                    return "error: screenshot failed: \(error.localizedDescription)"
+                }
             }
             let tShot = Date().timeIntervalSince(t0)
 
