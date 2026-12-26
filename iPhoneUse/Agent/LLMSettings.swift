@@ -37,21 +37,22 @@ final class LLMSettings: ObservableObject {
     static let openRouterURL = "https://openrouter.ai/api/v1"
     /// OpenCode Go exposes an OpenAI-compatible endpoint at this base URL.
     static let defaultCustomURL = "https://opencode.ai/inference/go/openai/v1"
-    static let defaultModel = "deepseek-v4.1-flash-fast"
+    static let defaultModel = "gpt-6-luna"
+    /// Bump to migrate existing installs off older defaults.
+    static let defaultModelVersion = "2"
     /// Bump to push a changed default prompt into an existing install.
-    static let defaultSystemPromptVersion = "3"
+    static let defaultSystemPromptVersion = "4"
     /// The "Use …" buttons under the model row.
     static let quickModels = [(name: "Haiku", id: "anthropic/claude-haiku-5.5"), (name: "Sonnet", id: "anthropic/claude-sonnet-5.5")]
     /// Curated OpenCode Go models for quick testing from Settings.
     static let openCodeQuickModels: [(name: String, id: String)] = [
-        ("DeepSeek V4.1 Fast", "deepseek-v4.1-flash-fast"),
-        ("GLM 5.3 Flash", "glm-5.3-flash"),
-        ("Claude Haiku 5.5", "claude-haiku-5-5"),
-        ("DeepSeek V4.1 Flash", "deepseek-v4.1-flash"),
         ("GPT-6 Luna", "gpt-6-luna"),
+        ("Qwen 3.8 Flash", "qwen3.8-flash"),
+        ("Claude Haiku 5.5", "claude-haiku-5-5"),
         ("GLM 5.3", "glm-5.3"),
         ("Kimi K3", "kimi-k3"),
-        ("Qwen 3.8 Flash", "qwen3.8-flash"),
+        ("DeepSeek V4.1 Fast", "deepseek-v4.1-flash-fast"),
+        ("GLM 5.3 Flash", "glm-5.3-flash"),
     ]
     /// Fast OpenRouter transcription models, first is the default.
     static let voiceModels = [
@@ -63,13 +64,18 @@ final class LLMSettings: ObservableObject {
     ]
     static let voiceLanguages = ["en", "fr", "es", "de", "it", "pt", "nl", "ja", "zh", "ko", "hi", "ar", "ru"]
     static let defaultSystemPrompt = """
-    You operate an iPhone on behalf of its owner. Every step you get a fresh screenshot and \
-    must call exactly one tool. Coordinates are pixels in that screenshot (origin top-left). \
+    You operate an iPhone on behalf of its owner. Every step you get a fresh screenshot. \
+    Coordinates are pixels in that screenshot (origin top-left). \
+    Tools: open_app, tap, double_tap, long_press, scroll (direction: down/up/left/right, amount: small/medium/large), \
+    swipe, back, type (ASCII only; set submit=true to press Return/Search), wait (seconds: 0.5-5), \
+    volume (up/down), home, ask_user_question, and done. \
     When the task names an app to open, call open_app immediately with that app's name; do \
     not press home, search Spotlight, or hunt for icons. Use home/search only if no app is \
-    named or open_app says it is missing. Prefer open_app over hunting for icons. To type, first tap the text field so the keyboard \
-    is up, then call type (ASCII only; "\\n" presses return). To scroll, swipe. Earlier user \
-    and assistant turns above are context from previous requests; keep continuity and do not \
+    named or open_app says it is missing. Prefer scroll over manual swipe for scrolling, \
+    back for navigating back, and wait when a page is loading. \
+    You may batch tap on a text field + type in the same step when the field is clearly visible; \
+    otherwise call one tool per step. \
+    Earlier user and assistant turns above are context from previous requests; keep continuity and do not \
     repeat completed actions unless asked. If the owner sends a steering message while you \
     work, apply it immediately from the next screenshot; do not restart the task from scratch. \
     Do not call ask_user_question for routine choices you can make yourself; only ask when \
@@ -121,7 +127,15 @@ final class LLMSettings: ObservableObject {
         let provider = LLMProvider(rawValue: defaults.string(forKey: "llmProvider") ?? "") ?? .custom
         self.provider = provider
         customURL = defaults.string(forKey: "llmCustomURL") ?? Self.defaultCustomURL
-        model = defaults.string(forKey: "agentModelID") ?? Self.defaultModel
+        let savedModel = defaults.string(forKey: "agentModelID")
+        if defaults.string(forKey: "agentModelVersion") != Self.defaultModelVersion,
+           savedModel == nil || savedModel == "deepseek-v4.1-flash-fast" || savedModel == "glm-5.3-flash" {
+            model = Self.defaultModel
+            defaults.set(Self.defaultModel, forKey: "agentModelID")
+        } else {
+            model = savedModel ?? Self.defaultModel
+        }
+        defaults.set(Self.defaultModelVersion, forKey: "agentModelVersion")
         maxSteps = defaults.object(forKey: "agentMaxSteps") as? Int ?? 40
         fastTier = defaults.bool(forKey: "llmFastTier")
         if let saved = defaults.string(forKey: "agentSystemPrompt"),

@@ -13,6 +13,7 @@
 //  `activeLocale` to whichever language won.
 //
 
+import AudioToolbox
 import AVFoundation
 import AppIntents
 import Combine
@@ -739,21 +740,42 @@ final class HandsFree: ObservableObject {
 
         Task { @MainActor [weak self] in
             guard let self else { return }
+            let finalPrimary: (text: String, confidence: Double)
+            let primaryMatchesScript = (primaryLocale == "ar-SA") ? Self.containsArabic(primaryText) : !Self.containsArabic(primaryText)
+            if !primaryText.isEmpty && primaryConfidence < 0.01 {
+                let verified = await self.recognizeOffline(buffers: buffers, localeID: primaryLocale)
+                let verifiedMatches = (primaryLocale == "ar-SA") ? Self.containsArabic(verified.text) : !Self.containsArabic(verified.text)
+                if !verified.text.isEmpty && verifiedMatches && verified.confidence >= 0.72 {
+                    self.isCheckingAlternate = false
+                    guard self.isOn else { return }
+                    self.resetRecognition(keepPrefix: false)
+                    if forSteer {
+                        self.dispatchSteer(verified.text)
+                    } else {
+                        self.dispatchFinalTurn(verified.text)
+                    }
+                    return
+                }
+                finalPrimary = verified.text.isEmpty ? (primaryText, primaryConfidence) : verified
+            } else {
+                finalPrimary = (primaryText, primaryConfidence)
+            }
+
             let alt = await self.recognizeOffline(buffers: buffers, localeID: otherLocale)
             self.isCheckingAlternate = false
             guard self.isOn else { return }
 
-            let primaryScore = self.languageScore(text: primaryText, confidence: primaryConfidence, localeID: primaryLocale)
-            let altScore = self.languageScore(text: alt.text, confidence: alt.confidence, localeID: otherLocale)
-
             let chosenText: String
             let altMatchesScript = (otherLocale == "ar-SA") ? Self.containsArabic(alt.text) : !Self.containsArabic(alt.text)
-            if !alt.text.isEmpty && altMatchesScript && alt.confidence >= 0.45 && (primaryText.isEmpty || altScore > primaryScore + 0.08) {
+            let finalPrimaryMatches = !finalPrimary.text.isEmpty && ((primaryLocale == "ar-SA") ? Self.containsArabic(finalPrimary.text) : !Self.containsArabic(finalPrimary.text))
+            if !alt.text.isEmpty && altMatchesScript && alt.confidence >= 0.52
+                && (finalPrimary.text.isEmpty || !finalPrimaryMatches || alt.confidence > finalPrimary.confidence + 0.12) {
                 self.activeLocale = otherLocale
                 chosenText = alt.text
-                self.log("auto-switched \(primaryLocale) -> \(otherLocale) (alt \(String(format: "%.2f", alt.confidence)) \"\(alt.text.prefix(60))\" vs primary \(String(format: "%.2f", primaryConfidence)) \"\(primaryText.prefix(60))\")")
+                self.log("auto-switched \(primaryLocale) -> \(otherLocale) (alt \(String(format: "%.2f", alt.confidence)) \"\(alt.text.prefix(60))\" vs primary \(String(format: "%.2f", finalPrimary.confidence)) \"\(finalPrimary.text.prefix(60))\")")
             } else {
-                chosenText = primaryText
+                _ = primaryMatchesScript
+                chosenText = finalPrimary.text.isEmpty ? primaryText : finalPrimary.text
             }
 
             self.resetRecognition(keepPrefix: false)
@@ -834,19 +856,18 @@ final class HandsFree: ObservableObject {
         rollTimer = roll
     }
 
-    /// True when the active recognizer's transcript looks wrong-script for `activeLocale`
-    /// (iOS partial results always have confidence == 0.0, so never trigger fallback on
-    /// partial confidence alone when the text is already valid in the active script).
+    /// True when the active recognizer's transcript is empty, wrong-script, or unverified low-confidence.
     private func needsAlternateCheck(for text: String) -> Bool {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return true }
-        if earlyMatchedName != nil { return false }
+        if earlyMatchedName != nil || matchDirectVoiceCommand(clean) != nil { return false }
         let hasArabic = Self.containsArabic(clean)
         if activeLocale == "ar-SA" {
-            return !hasArabic
+            if !hasArabic { return true }
         } else {
-            return hasArabic
+            if hasArabic { return true }
         }
+        return activeConfidence < 0.65
     }
 
     private func tick() {
@@ -976,6 +997,21 @@ final class HandsFree: ObservableObject {
             log("early open only: \(text) | \(laneSummary)")
             caption = "Opened \(earlyAppName ?? appName)."
             commitTurn()
+            return
+        }
+        if let cmd = matchDirectVoiceCommand(text) {
+            submittedForCurrent = true
+            log("direct: \(cmd.label) (\(text)) | \(laneSummary)")
+            caption = cmd.label
+            commitTurn()
+            submittedForCurrent = false
+            Task {
+                if !Connection.shared.isReady {
+                    await Connection.shared.connect()
+                }
+                try? cmd.action()
+                AudioServicesPlaySystemSound(1519)
+            }
             return
         }
         let words = normalized(text).split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
@@ -1116,6 +1152,35 @@ final class HandsFree: ObservableObject {
     }
 
     // MARK: Early app opening
+
+    private func matchDirectVoiceCommand(_ rawText: String) -> (label: String, action: @Sendable () throws -> Void)? {
+        let key = normalized(rawText).trimmingCharacters(in: CharacterSet(charactersIn: " .,!?،؟"))
+        switch key {
+        case "home", "go home", "home screen", "go to home", "go to home screen",
+             "الرئيسية", "الشاشة الرئيسية", "هوم", "روح الرئيسية", "ارجع الرئيسية":
+            return ("Home.", { try DeviceSession.shared.agentHome() })
+        case "back", "go back", "رجوع", "ارجع", "ارجع ورا":
+            return ("Back.", { try DeviceSession.shared.agentBack() })
+        case "scroll down", "swipe up", "page down",
+             "انزل", "انزل تحت", "اسحب لتحت", "انزل اسفل", "انزل أسفل":
+            return ("Scrolled down.", { try DeviceSession.shared.agentScroll(direction: "down", amount: "medium") })
+        case "scroll up", "swipe down", "page up",
+             "اطلع", "اطلع فوق", "اسحب لفوق", "اصعد":
+            return ("Scrolled up.", { try DeviceSession.shared.agentScroll(direction: "up", amount: "medium") })
+        case "scroll left", "swipe right", "يسار", "اسحب يسار", "روح يسار":
+            return ("Scrolled left.", { try DeviceSession.shared.agentScroll(direction: "left", amount: "medium") })
+        case "scroll right", "swipe left", "يمين", "اسحب يمين", "روح يمين":
+            return ("Scrolled right.", { try DeviceSession.shared.agentScroll(direction: "right", amount: "medium") })
+        case "volume up", "turn up the volume", "turn volume up",
+             "ارفع الصوت", "علي الصوت", "زود الصوت":
+            return ("Volume up.", { try DeviceSession.shared.agentButton(page: 0x0C, code: 0xE9, holdMs: 80) })
+        case "volume down", "turn down the volume", "turn volume down",
+             "وطي الصوت", "نزل الصوت", "خفض الصوت":
+            return ("Volume down.", { try DeviceSession.shared.agentButton(page: 0x0C, code: 0xEA, holdMs: 80) })
+        default:
+            return nil
+        }
+    }
 
     private func normalized(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines)

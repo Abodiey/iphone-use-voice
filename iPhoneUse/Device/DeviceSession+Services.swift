@@ -379,12 +379,46 @@ extension DeviceSession {
         }
     }
 
-    func agentHome() throws {
+    func agentButton(page: UInt64, code: UInt64, holdMs: UInt64 = 80) throws {
         try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
-            if let ffiError = probe_button(adapter, handshake, 0x0C, 0x40, 80) {
-                throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Home failed", domain: "agent")
+            if let ffiError = probe_button(adapter, handshake, page, code, holdMs) {
+                throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Button failed", domain: "agent")
             }
         }
+    }
+
+    func agentHome() throws {
+        try agentButton(page: 0x0C, code: 0x40, holdMs: 80)
+    }
+
+    func agentScroll(direction: String, amount: String = "medium") throws {
+        let span: CGFloat
+        switch amount.lowercased() {
+        case "small": span = 0.15
+        case "large": span = 0.36
+        default: span = 0.26
+        }
+        let from: CGPoint
+        let to: CGPoint
+        switch direction.lowercased() {
+        case "up":
+            from = CGPoint(x: 0.5, y: 0.5 - span)
+            to = CGPoint(x: 0.5, y: 0.5 + span)
+        case "right":
+            from = CGPoint(x: 0.5 + span, y: 0.5)
+            to = CGPoint(x: 0.5 - span, y: 0.5)
+        case "left":
+            from = CGPoint(x: 0.5 - span, y: 0.5)
+            to = CGPoint(x: 0.5 + span, y: 0.5)
+        default: // "down"
+            from = CGPoint(x: 0.5, y: 0.5 + span)
+            to = CGPoint(x: 0.5, y: 0.5 - span)
+        }
+        try agentTouch(from: from, to: to)
+    }
+
+    func agentBack() throws {
+        try agentTouch(from: CGPoint(x: 0.02, y: 0.50), to: CGPoint(x: 0.80, y: 0.50))
     }
 
     func agentType(_ text: String) throws {

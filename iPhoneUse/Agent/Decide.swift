@@ -136,10 +136,24 @@ enum Decide {
         ]
         // Faster, pricier serving where the model has it (e.g. Claude Opus 5); ignored elsewhere.
         if config.fastTier { body["service_tier"] = "fast" }
-        // Reasoning models think before each tool call; off is faster (see README "Benchmark").
-        // Some (e.g. Sonnet 5.5) refuse to turn it off: retry with it on and remember the model.
+        let isOpenCode = config.chatURL.host?.contains("opencode.ai") == true
+        // Reasoning models think before each tool call; off/low is faster (see README "Benchmark").
+        // Some refuse to turn it off: retry with it on and remember the model.
         let noReasoning = config.noReasoning && !reasoningRequired.contains(config.model)
-        if noReasoning { body["reasoning"] = ["effort": "none"] }
+        if noReasoning {
+            if isOpenCode {
+                let modelLower = config.model.lowercased()
+                if modelLower.hasPrefix("qwen") {
+                    body["chat_template_kwargs"] = ["enable_thinking": false]
+                } else if modelLower.hasPrefix("gpt-") || modelLower.hasPrefix("hy4") {
+                    body["reasoning_effort"] = "none"
+                } else {
+                    body["reasoning_effort"] = "low"
+                }
+            } else {
+                body["reasoning"] = ["effort": "none"]
+            }
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         var received: (Data, URLResponse)?
         var lastNetworkError: Error?
@@ -157,13 +171,17 @@ enum Decide {
         guard let (data, response) = received else { throw lastNetworkError ?? URLError(.unknown) }
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard let message = ((json?["choices"] as? [[String: Any]])?.first?["message"]) as? [String: Any] else {
-            let body = String(data: data, encoding: .utf8) ?? ""
-            if noReasoning && body.contains("Reasoning is mandatory") {
+            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let bodyStr = String(data: data, encoding: .utf8) ?? ""
+            if noReasoning && (statusCode == 400
+                || bodyStr.contains("Reasoning is mandatory")
+                || bodyStr.contains("reasoning_effort")
+                || bodyStr.contains("chat_template_kwargs")) {
                 reasoningRequired.insert(config.model)
                 return try await complete(messages: messages, config: config)
             }
-            throw NSError(domain: "agent", code: (response as? HTTPURLResponse)?.statusCode ?? 0,
-                          userInfo: [NSLocalizedDescriptionKey: String(body.prefix(400))])
+            throw NSError(domain: "agent", code: statusCode,
+                          userInfo: [NSLocalizedDescriptionKey: String(bodyStr.prefix(400))])
         }
         // With a BYOK provider key OpenRouter's own cost is 0 and the provider's is in cost_details.
         let usage = json?["usage"] as? [String: Any]
@@ -179,7 +197,7 @@ enum Decide {
     }
 
     static let tools: [[String: Any]] = {
-        func tool(_ name: String, _ description: String, _ props: [String: String], _ types: [String: String] = [:]) -> [String: Any] {
+        func tool(_ name: String, _ description: String, _ props: [String: String], _ types: [String: String] = [:], required: [String]? = nil) -> [String: Any] {
             [
                 "type": "function",
                 "function": [
@@ -190,17 +208,27 @@ enum Decide {
                         "properties": props.reduce(into: [String: Any]()) { out, prop in
                             out[prop.key] = ["type": types[prop.key] ?? "number", "description": prop.value]
                         },
-                        "required": Array(props.keys),
+                        "required": required ?? Array(props.keys),
                     ] as [String: Any],
                 ] as [String: Any],
             ]
         }
         return [
             tool("tap", "Tap a point.", ["x": "x pixel", "y": "y pixel"]),
+            tool("double_tap", "Double-tap a point (e.g. zoom, like, or select word).", ["x": "x pixel", "y": "y pixel"]),
             tool("long_press", "Touch and hold a point, e.g. for a context menu.", ["x": "x pixel", "y": "y pixel"]),
+            tool("scroll", "Scroll the screen in a direction (down reveals lower content).",
+                 ["direction": "down, up, left, or right", "amount": "small, medium (default), or large"],
+                 ["direction": "string", "amount": "string"], required: ["direction"]),
             tool("swipe", "Drag from (x1,y1) to (x2,y2); swipe up to scroll down.",
                  ["x1": "start x", "y1": "start y", "x2": "end x", "y2": "end y"]),
-            tool("type", "Type text into the focused field.", ["text": "text to type"], ["text": "string"]),
+            tool("back", "Navigate back using iOS left-edge swipe.", [:]),
+            tool("type", "Type ASCII text into the focused field. Set submit=true to press Return/Search after typing.",
+                 ["text": "text to type", "submit": "Press Return/Search after typing (default false)"],
+                 ["text": "string", "submit": "boolean"], required: ["text"]),
+            tool("wait", "Wait for loading or animation before taking the next screenshot.",
+                 ["seconds": "seconds to wait, 0.5 to 5 (default 1.5)"], [:], required: []),
+            tool("volume", "Press volume up or volume down.", ["direction": "up or down"], ["direction": "string"]),
             tool("home", "Go to the home screen.", [:]),
             tool("open_app", "Launch an installed app by its name as shown on the home screen.",
                  ["name": "app name, e.g. Settings, Lyft"], ["name": "string"]),

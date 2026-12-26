@@ -511,10 +511,8 @@ final class PhoneAgent: ObservableObject {
             }
             let (reply, image, timing) = (decision.reply, decision.image, decision.timing)
 
-            guard let call = (reply["tool_calls"] as? [[String: Any]])?.first,
-                  let function = call["function"] as? [String: Any],
-                  let name = function["name"] as? String,
-                  let callID = call["id"] as? String else {
+            let calls = (reply["tool_calls"] as? [[String: Any]]) ?? []
+            guard !calls.isEmpty else {
                 let text = (reply["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if !text.isEmpty {
                     // Models sometimes answer in plain text instead of calling done;
@@ -523,67 +521,102 @@ final class PhoneAgent: ObservableObject {
                     return "done: \(text)"
                 }
                 await say("model replied without an action")
-                messages.append(["role": "user", "content": "Call exactly one tool."])
+                messages.append(["role": "user", "content": "Call a tool."])
                 continue
             }
-            let args = (function["arguments"] as? String)
-                .flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
-            let thought = (reply["content"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            let keys = ["tap": ["x", "y"], "long_press": ["x", "y"], "swipe": ["x1", "y1", "x2", "y2"]][name] ?? []
-            let touches = stride(from: 0, to: keys.count, by: 2).map {
-                CGPoint(x: Self.num(args[keys[$0]]) / image.size.width, y: Self.num(args[keys[$0 + 1]]) / image.size.height)
-            }
-            await say(String(format: "%d %@ %@  (shot %.1fs, %@)", step, name, Self.compact(args), tShot, timing), step: step,
-                      text: "\(step). \(name) \(Self.compact(args))", thought: thought, image: image.data,
-                      touches: touches.isEmpty ? nil : touches)
 
-            if name == "done" {
-                // Like Skydive, stay in whatever app the task ended in; the spoken
-                // summary (hands-free) or the Live Activity reports completion.
-                // Models sometimes put the answer in their message and leave the summary empty.
-                let summary = (args["summary"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? thought ?? ""
-                return "done: \(summary)"
-            }
-            if name == "ask_user_question" {
-                let question = args["question"] as? String ?? ""
-                let handsFreeOn = await MainActor.run { HandsFree.shared.isOn }
-                if !handsFreeOn {
-                    try? device.agentLaunch(bundleID: Bundle.main.bundleIdentifier ?? "")
+            let thought = (reply["content"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            for (idx, call) in calls.enumerated() {
+                guard let function = call["function"] as? [String: Any],
+                      let name = function["name"] as? String,
+                      let callID = call["id"] as? String else {
+                    if let callID = call["id"] as? String {
+                        messages.append(["role": "tool", "tool_call_id": callID, "content": "error: malformed tool call"])
+                    }
+                    continue
                 }
-                await say("question: \(question)", step: step, as: .assistant, text: question)
-                let answer = await waitForAnswer(question)
-                if Task.isCancelled { return "stopped" }
-                await say("answer: \(answer)", as: .user, text: answer)
-                messages.append(["role": "tool", "tool_call_id": callID, "content": "The user answered: \(answer)"])
-                continue
-            }
-            if name == "tap" || name == "long_press" {
-                let point = CGPoint(x: Self.num(args["x"]), y: Self.num(args["y"]))
-                if let label = await Self.riskyLabel(at: point, imageSize: image.size, screenshot: image.data) {
-                    await say("confirm: \(label)", step: step)
-                    let allowed = await askForConfirmation("Allow tapping “\(label)”?")
-                    if !allowed {
-                        await say("declined: \(label)")
-                        return "stopped"
+                let args = (function["arguments"] as? String)
+                    .flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
+                let keys = ["tap": ["x", "y"], "double_tap": ["x", "y"], "long_press": ["x", "y"], "swipe": ["x1", "y1", "x2", "y2"]][name] ?? []
+                let touches = stride(from: 0, to: keys.count, by: 2).map {
+                    CGPoint(x: Self.num(args[keys[$0]]) / image.size.width, y: Self.num(args[keys[$0 + 1]]) / image.size.height)
+                }
+                await say(String(format: "%d %@ %@  (shot %.1fs, %@)", step, name, Self.compact(args), tShot, timing), step: step,
+                          text: "\(step). \(name) \(Self.compact(args))",
+                          thought: idx == 0 ? thought : nil,
+                          image: idx == 0 ? image.data : nil,
+                          touches: touches.isEmpty ? nil : touches)
+
+                if name == "done" {
+                    // Like Skydive, stay in whatever app the task ended in; the spoken
+                    // summary (hands-free) or the Live Activity reports completion.
+                    // Models sometimes put the answer in their message and leave the summary empty.
+                    let summary = (args["summary"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? thought ?? ""
+                    return "done: \(summary)"
+                }
+                if name == "ask_user_question" {
+                    let question = args["question"] as? String ?? ""
+                    let handsFreeOn = await MainActor.run { HandsFree.shared.isOn }
+                    if !handsFreeOn {
+                        try? device.agentLaunch(bundleID: Bundle.main.bundleIdentifier ?? "")
+                    }
+                    await say("question: \(question)", step: step, as: .assistant, text: question)
+                    let answer = await waitForAnswer(question)
+                    if Task.isCancelled { return "stopped" }
+                    await say("answer: \(answer)", as: .user, text: answer)
+                    messages.append(["role": "tool", "tool_call_id": callID, "content": "The user answered: \(answer)"])
+                    for trailing in calls.dropFirst(idx + 1) {
+                        if let tid = trailing["id"] as? String {
+                            messages.append(["role": "tool", "tool_call_id": tid, "content": "skipped"])
+                        }
+                    }
+                    break
+                }
+                if name == "tap" || name == "long_press" || name == "double_tap" {
+                    let point = CGPoint(x: Self.num(args["x"]), y: Self.num(args["y"]))
+                    if let label = await Self.riskyLabel(at: point, imageSize: image.size, screenshot: image.data) {
+                        await say("confirm: \(label)", step: step)
+                        let allowed = await askForConfirmation("Allow tapping “\(label)”?")
+                        if !allowed {
+                            await say("declined: \(label)")
+                            return "stopped"
+                        }
                     }
                 }
+                let result: String
+                var failed = false
+                do {
+                    try await Self.perform(name, args, imageSize: image.size, apps: apps, device: device)
+                    result = "ok"
+                } catch {
+                    failed = true
+                    result = "error: \(error.localizedDescription)"
+                    await say(result)
+                }
+                messages.append(["role": "tool", "tool_call_id": callID, "content": result])
+                if failed {
+                    for trailing in calls.dropFirst(idx + 1) {
+                        if let tid = trailing["id"] as? String {
+                            messages.append(["role": "tool", "tool_call_id": tid, "content": "skipped: previous action failed"])
+                        }
+                    }
+                    break
+                }
+                let isLast = (idx == calls.count - 1)
+                let delayMs: Int
+                if isLast {
+                    delayMs = name == "open_app" ? 850 : (name == "wait" ? 50 : 250)
+                } else {
+                    delayMs = name == "open_app" ? 850 : (name == "tap" ? 450 : 250)
+                }
+                try? await Task.sleep(for: .milliseconds(delayMs))
             }
-            let result: String
-            do {
-                try Self.perform(name, args, imageSize: image.size, apps: apps, device: device)
-                result = "ok"
-            } catch {
-                result = "error: \(error.localizedDescription)"
-                await say(result)
-            }
-            messages.append(["role": "tool", "tool_call_id": callID, "content": result])
-            try? await Task.sleep(for: .milliseconds(name == "open_app" ? 850 : 250))
         }
         return "gave up after \(config.maxSteps) steps"
     }
 
     nonisolated private static func perform(_ name: String, _ args: [String: Any], imageSize: CGSize, apps: [String: String],
-                                             device: DeviceSession) throws {
+                                             device: DeviceSession) async throws {
         func point(_ x: String, _ y: String) -> CGPoint {
             CGPoint(x: num(args[x]) / imageSize.width, y: num(args[y]) / imageSize.height)
         }
@@ -591,13 +624,35 @@ final class PhoneAgent: ObservableObject {
         case "tap":
             let p = point("x", "y")
             try device.agentTouch(from: p, to: p)
+        case "double_tap":
+            let p = point("x", "y")
+            try device.agentTouch(from: p, to: p)
+            try? await Task.sleep(for: .milliseconds(90))
+            try device.agentTouch(from: p, to: p)
         case "long_press":
             let p = point("x", "y")
             try device.agentTouch(from: p, to: p, holdMs: 800)
+        case "scroll":
+            try device.agentScroll(direction: args["direction"] as? String ?? "down",
+                                   amount: args["amount"] as? String ?? "medium")
         case "swipe":
             try device.agentTouch(from: point("x1", "y1"), to: point("x2", "y2"))
+        case "back":
+            try device.agentBack()
         case "type":
-            try device.agentType(args["text"] as? String ?? "")
+            let text = args["text"] as? String ?? ""
+            let submit = (args["submit"] as? Bool) ?? ((args["submit"] as? NSNumber)?.boolValue ?? false)
+            let finalText = (submit && !text.hasSuffix("\n")) ? (text + "\n") : text
+            try device.agentType(finalText)
+        case "wait":
+            let raw = Double(num(args["seconds"]))
+            let clamped = min(5.0, max(0.5, raw > 0 ? raw : 1.5))
+            try await Task.sleep(for: .milliseconds(Int(clamped * 1000)))
+            return
+        case "volume":
+            let dir = (args["direction"] as? String ?? "up").lowercased()
+            let code: UInt64 = (dir == "down") ? 0xEA : 0xE9
+            try device.agentButton(page: 0x0C, code: code, holdMs: 80)
         case "home":
             try device.agentHome()
         case "open_app":
@@ -649,19 +704,31 @@ final class PhoneAgent: ObservableObject {
     nonisolated private static func riskyLabel(at point: CGPoint, imageSize: CGSize,
                                                screenshot: Data) async -> String? {
         guard let source = CGImageSourceCreateWithData(screenshot as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let fullImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
               imageSize.width > 0, imageSize.height > 0 else { return nil }
+        let fullBounds = CGRect(x: 0, y: 0, width: fullImage.width, height: fullImage.height)
+        let scaleX = CGFloat(fullImage.width) / imageSize.width
+        let scaleY = CGFloat(fullImage.height) / imageSize.height
+        let px = point.x * scaleX
+        let py = point.y * scaleY
+        let cropW = 180 * scaleX
+        let cropH = 100 * scaleY
+        let cropRect = CGRect(x: px - cropW / 2, y: py - cropH / 2, width: cropW, height: cropH)
+            .intersection(fullBounds)
+            .integral
+        guard cropRect.width >= 8, cropRect.height >= 8,
+              let image = fullImage.cropping(to: cropRect) else { return nil }
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
+        request.recognitionLevel = .fast
         request.usesLanguageCorrection = false
         request.recognitionLanguages = ["en-US", "ar-SA"]
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         try? handler.perform([request])
-        let nx = point.x / imageSize.width
-        let ny = 1 - point.y / imageSize.height
+        let nx = (px - cropRect.minX) / cropRect.width
+        let ny = 1 - (py - cropRect.minY) / cropRect.height
         for observation in request.results ?? [] {
             guard let text = observation.topCandidates(1).first?.string else { continue }
-            let box = observation.boundingBox.insetBy(dx: -0.025, dy: -0.035)
+            let box = observation.boundingBox.insetBy(dx: -0.06, dy: -0.10)
             guard box.contains(CGPoint(x: nx, y: ny)) else { continue }
             let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
             // Body copy like "For your security, do not share this code" is not a button.
