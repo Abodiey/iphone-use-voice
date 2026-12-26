@@ -747,7 +747,8 @@ final class HandsFree: ObservableObject {
             let altScore = self.languageScore(text: alt.text, confidence: alt.confidence, localeID: otherLocale)
 
             let chosenText: String
-            if !alt.text.isEmpty && (primaryText.isEmpty || altScore > primaryScore + 0.08) {
+            let altMatchesScript = (otherLocale == "ar-SA") ? Self.containsArabic(alt.text) : !Self.containsArabic(alt.text)
+            if !alt.text.isEmpty && altMatchesScript && alt.confidence >= 0.45 && (primaryText.isEmpty || altScore > primaryScore + 0.08) {
                 self.activeLocale = otherLocale
                 chosenText = alt.text
                 self.log("auto-switched \(primaryLocale) -> \(otherLocale) (alt \(String(format: "%.2f", alt.confidence)) \"\(alt.text.prefix(60))\" vs primary \(String(format: "%.2f", primaryConfidence)) \"\(primaryText.prefix(60))\")")
@@ -833,6 +834,21 @@ final class HandsFree: ObservableObject {
         rollTimer = roll
     }
 
+    /// True when the active recognizer's transcript looks wrong-script for `activeLocale`
+    /// (iOS partial results always have confidence == 0.0, so never trigger fallback on
+    /// partial confidence alone when the text is already valid in the active script).
+    private func needsAlternateCheck(for text: String) -> Bool {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return true }
+        if earlyMatchedName != nil { return false }
+        let hasArabic = Self.containsArabic(clean)
+        if activeLocale == "ar-SA" {
+            return !hasArabic
+        } else {
+            return hasArabic
+        }
+    }
+
     private func tick() {
         guard isOn else { return }
         let snap = levelBox.snapshot()
@@ -882,7 +898,7 @@ final class HandsFree: ObservableObject {
         if PhoneAgent.shared.isRunning && PhoneAgent.shared.question == nil && !isSpeaking {
             if quiet > 0.5, !bargeQueued {
                 bargeQueued = true
-                if locale == "auto", activeConfidence < 0.50,
+                if locale == "auto", needsAlternateCheck(for: text),
                    Date().timeIntervalSince(lastFallbackCheckAt) > 2.5 {
                     tryAlternateLanguage(primaryText: text, primaryConfidence: activeConfidence, forSteer: true)
                     return
@@ -932,7 +948,7 @@ final class HandsFree: ObservableObject {
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
 
-        if !force, locale == "auto", activeConfidence < 0.50,
+        if !force, locale == "auto", needsAlternateCheck(for: text),
            Date().timeIntervalSince(lastFallbackCheckAt) > 2.5 {
             tryAlternateLanguage(primaryText: text, primaryConfidence: activeConfidence, forSteer: false)
             return

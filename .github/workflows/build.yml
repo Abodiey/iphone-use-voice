@@ -7,7 +7,7 @@ on:
     inputs:
       runner:
         description: Runner label (macos-15, macos-26, macos-26-intel, xcode-27)
-        default: macos-15
+        default: xcode-27
         required: false
   push:
     branches: [main, master]
@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -69,13 +69,13 @@ jobs:
           test -d "$APP"
           BUNDLE_ID="com.abdullah.iphoneagent"
           /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.11.0" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.11.1" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" "$APP/Info.plist"
           (/usr/libexec/PlistBuddy -c "Set :UIUserInterfaceStyle Light" "$APP/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :UIUserInterfaceStyle string Light" "$APP/Info.plist")
           if [ -d "$APP/PlugIns/TunnelProvider.appex" ]; then rm -rf "$APP/PlugIns/TunnelProvider.appex"; fi
           if [ -d "$APP/PlugIns/AgentWidget.appex" ]; then
             /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID.AgentWidget" "$APP/PlugIns/AgentWidget.appex/Info.plist"
-            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.11.0" "$APP/PlugIns/AgentWidget.appex/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.11.1" "$APP/PlugIns/AgentWidget.appex/Info.plist"
             /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" "$APP/PlugIns/AgentWidget.appex/Info.plist"
             (/usr/libexec/PlistBuddy -c "Set :UIUserInterfaceStyle Light" "$APP/PlugIns/AgentWidget.appex/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :UIUserInterfaceStyle string Light" "$APP/PlugIns/AgentWidget.appex/Info.plist")
           fi
