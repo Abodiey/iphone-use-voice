@@ -119,6 +119,8 @@ final class HandsFree: ObservableObject {
     private var arAlive = false
     private var enRestartScheduled = false
     private var arRestartScheduled = false
+    private var enLaneRun = 0
+    private var arLaneRun = 0
     private var turnBaseWords = 0
     private var sessionInterrupted = false
     private var lastAudioRestart = Date.distantPast
@@ -477,6 +479,10 @@ final class HandsFree: ObservableObject {
         arConfidence = 0
         enAlive = false
         arAlive = false
+        enRestartScheduled = false
+        arRestartScheduled = false
+        enLaneRun += 1
+        arLaneRun += 1
         turnBaseWords = 0
 
         guard isOn else { return }
@@ -497,6 +503,7 @@ final class HandsFree: ObservableObject {
             return
         }
         if arabic {
+            arLaneRun += 1
             arTask?.cancel()
             arTask = nil
             arRequest?.endAudio()
@@ -504,6 +511,7 @@ final class HandsFree: ObservableObject {
             arText = ""
             arConfidence = 0
         } else {
+            enLaneRun += 1
             enTask?.cancel()
             enTask = nil
             enRequest?.endAudio()
@@ -511,6 +519,7 @@ final class HandsFree: ObservableObject {
             enText = ""
             enConfidence = 0
         }
+        let laneRun = arabic ? arLaneRun : enLaneRun
         let request = makeRequest(for: laneRecognizer)
         requestBox.set(request, arabic: arabic)
         if arabic {
@@ -522,7 +531,8 @@ final class HandsFree: ObservableObject {
         }
         let task = laneRecognizer.recognitionTask(with: request) { [weak self] result, error in
             Task { @MainActor [weak self] in
-                guard let self, self.generation == currentGeneration else { return }
+                guard let self, self.generation == currentGeneration,
+                      (arabic ? self.arLaneRun : self.enLaneRun) == laneRun else { return }
                 self.handle(result: result, error: error, arabic: arabic)
             }
         }
