@@ -21,7 +21,9 @@ struct AgentView: View {
     @State private var menuOpen = false
     @State private var drag: CGFloat = 0
     @State private var showSettings = false
-    @State private var showShortcutsGuide = false
+
+    private var ink: Color { Color(red: 0.09, green: 0.16, blue: 0.26) }
+    private var actionBlue: Color { Color(red: 0.14, green: 0.35, blue: 0.88) }
 
     var body: some View {
         GeometryReader { geo in
@@ -29,8 +31,7 @@ struct AgentView: View {
             let offset = min(max((menuOpen ? menuWidth : 0) + drag, 0), menuWidth)
             ZStack(alignment: .leading) {
                 ChatList(agent: agent, width: menuWidth, openRun: openRun, select: select,
-                         reuse: { prompt = $0; select(nil) }, needsSetup: needsSetup, openSettings: { showSettings = true },
-                         openShortcutsGuide: { showShortcutsGuide = true })
+                         reuse: { prompt = $0; select(nil) })
                     .accessibilityHidden(!menuOpen)
                 // The mask reaches the screen edges, so the rounded corners follow the
                 // display's instead of clipping the toolbar buttons.
@@ -55,19 +56,13 @@ struct AgentView: View {
             // where the shadow is invisible.
             .background(Color(.secondarySystemBackground))
         }
-        .onAppear { composerFocused = true } // keyboard up at launch, ready to type
+        .onAppear { composerFocused = false }
         .sheet(isPresented: $showSettings) { SettingsView() }
-        .sheet(isPresented: $showShortcutsGuide) {
-            NavigationStack {
-                ShortcutsGuideView().toolbar { Button("Done") { showShortcutsGuide = false } }
-            }
-        }
         // iphoneuse://run?prompt=... starts a new session, like the Run Agent intent.
         .onOpenURL { url in
             if CellularShortcut.handle(url) { return }
             guard let linked = DeepLink.prompt(from: url), !agent.isRunning else { return }
             showSettings = false
-            showShortcutsGuide = false
             openRun = nil
             setMenu(false)
             agent.run(prompt: linked)
@@ -93,7 +88,8 @@ struct AgentView: View {
     @ViewBuilder
     private var chatBackground: some View {
         ZStack {
-            Color(.systemBackground)
+            LinearGradient(colors: [Color(red: 0.975, green: 0.985, blue: 1.0), .white],
+                           startPoint: .top, endPoint: .bottom)
             if handsFree.isOn {
                 LiveVoiceEdge(meter: handsFree.meter)
                     .ignoresSafeArea()
@@ -114,39 +110,48 @@ struct AgentView: View {
         }
     }
 
+    private var showsHome: Bool {
+        openRun == nil && entries.isEmpty && !agent.isRunning
+    }
+
     private var chat: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(rows, id: \.first!.id) { row in
-                        if row[0].kind == .step { StepCarousel(steps: row) } else { ChatRow(entry: row[0]) }
+            ZStack(alignment: .top) {
+                chatBackground.ignoresSafeArea()
+                VStack(spacing: 0) {
+                    header
+                    if !isConnected {
+                        ConnectionStatus(connection: connection, openSettings: { showSettings = true })
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 40)
+                            .glass(in: Capsule())
+                            .padding(.horizontal, 16)
+                            .padding(.top, 4)
+                            .transition(.move(edge: .top).combined(with: .opacity))
                     }
-                    if agent.isRunning && agent.question == nil && openRun == nil { PulsingDots() }
+                    if showsHome {
+                        home
+                    } else {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 12) {
+                                ForEach(rows, id: \.first!.id) { row in
+                                    if row[0].kind == .step { StepCarousel(steps: row) } else { ChatRow(entry: row[0]) }
+                                }
+                                if agent.isRunning && agent.question == nil && openRun == nil { PulsingDots() }
+                            }
+                            .padding()
+                        }
+                        .defaultScrollAnchor(.bottom)
+                        .scrollDismissesKeyboard(.interactively)
+                    }
                 }
-                .padding()
+                .animation(.snappy, value: connection.step)
             }
-            .defaultScrollAnchor(.bottom)
-            .scrollDismissesKeyboard(.interactively)
-            .overlay {
-                if entries.isEmpty { suggestions }
-            }
-            // Floats over the chat: it changes size while connecting at launch, and as part of
-            // the bottom inset it made the suggestions jump.
-            .overlay(alignment: .top) {
-                if !isConnected {
-                    ConnectionStatus(connection: connection, openSettings: { showSettings = true })
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: 40)
-                        .glass(in: Capsule())
-                        .padding(.horizontal, 12)
-                        .padding(.top, 4)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-            }
-            .animation(.snappy, value: connection.step)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    if handsFree.isOn || handsFree.error != nil { HandsFreeBar(handsFree: handsFree, agent: agent) }
+                    if !showsHome && (handsFree.isOn || handsFree.error != nil) {
+                        HandsFreeBar(handsFree: handsFree, agent: agent)
+                    }
                     if let error = voice.error {
                         Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal, 20)
                     }
@@ -166,66 +171,164 @@ struct AgentView: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Chats", systemImage: "line.3.horizontal") { setMenu(true) }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button(handsFree.isOn ? "Hang Up" : "Talk", systemImage: handsFree.isOn ? "phone.down.fill" : "waveform") {
-                        openRun = nil
-                        composerFocused = false
-                        Task { await handsFree.toggle() }
-                    }
-                    .tint(handsFree.isOn ? .red : nil)
-                    .sensoryFeedback(.impact, trigger: handsFree.isOn)
-                    Button("New Chat", systemImage: "square.and.pencil") { select(nil) }
-                        .disabled(openRun == nil && (agent.entries.isEmpty || agent.isRunning))
-                    Button { showSettings = true } label: {
-                        Image(systemName: "gearshape").overlay(alignment: .topTrailing) { if needsSetup { BadgeDot() } }
-                    }
-                    .accessibilityLabel(needsSetup ? "Settings, setup needed" : "Settings")
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
         }
     }
 
-    private static let suggestions = [
-        ("message.fill", Color.green, "List my unread WhatsApp conversations (don't open them)"),
-        ("car.fill", Color.primary, "Get me an Uber to the closest supermarket"),
-        ("creditcard.fill", Color.blue, "Show me my Apple subscriptions, recommend which ones to cancel"),
-        ("bell.slash.fill", Color.orange, "In Uber Eats, disable all marketing notifications"),
-    ]
-
-    /// Starter prompts on a new chat, sitting just above the composer.
-    private var suggestions: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Spacer()
-                AgentGlassBloom(size: 104, listening: handsFree.isOn && !agent.isRunning, visible: true)
-                Spacer()
-            }
-            .padding(.bottom, 6)
-            ForEach(Self.suggestions, id: \.2) { icon, tint, text in
-                Button {
-                    prompt = text
-                    send()
-                } label: {
-                    HStack(spacing: 12) {
-                        // Fixed width: the symbols differ in width, the texts should still line up.
-                        Image(systemName: icon).foregroundStyle(tint).frame(width: 24)
-                        Text(text).foregroundStyle(.secondary).multilineTextAlignment(.leading)
-                    }
-                    .font(.body)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+    /// Clean, Skydive-style top bar: one history button, the title in the middle, and
+    /// only the controls that matter on the right.
+    private var header: some View {
+        HStack(spacing: 0) {
+            Button { setMenu(true) } label: {
+                Image(systemName: "line.3.horizontal")
+                    .font(.title3.weight(.semibold))
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Chats")
+            Spacer()
+            HStack(spacing: 0) {
+                if handsFree.isOn && !showsHome {
+                    Button { Task { await handsFree.toggle() } } label: {
+                        Image(systemName: "phone.down.fill")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.red)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Hang Up")
                 }
-                .buttonStyle(.haptic(.plain))
+                if !showsHome {
+                    Button { select(nil) } label: {
+                        Image(systemName: "square.and.pencil")
+                            .font(.body.weight(.medium))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("New Chat")
+                }
+                Button { showSettings = true } label: {
+                    Image(systemName: "gearshape")
+                        .font(.body.weight(.medium))
+                        .overlay(alignment: .topTrailing) {
+                            if needsSetup { BadgeDot().offset(x: 2, y: -2) }
+                        }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(needsSetup ? "Settings, setup needed" : "Settings")
             }
         }
-        .padding(.horizontal, 20) // same inset as the status rows below
-        .frame(maxHeight: .infinity, alignment: .bottom)
-        .padding(.bottom, 8)
+        .foregroundStyle(ink)
+        .overlay {
+            HStack(spacing: 7) {
+                Image(systemName: "waveform.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(actionBlue)
+                Text("iPhone Use")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(ink)
+            }
+            .allowsHitTesting(false)
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 2)
+    }
+
+    /// Idle home: one glass orb, a clear status, a single Talk button and the composer.
+    private var home: some View {
+        GeometryReader { geo in
+            ScrollView {
+                VStack(spacing: 0) {
+                    AgentGlassBloom(size: 164, listening: handsFree.isOn && !agent.isRunning, visible: true)
+                        .scaleEffect(handsFree.isOn && !agent.isRunning ? 1.05 : 1)
+                        .animation(.spring(duration: 0.45, bounce: 0.19), value: handsFree.isOn)
+                    Text(homeTitle)
+                        .font(.system(size: 30, weight: .bold))
+                        .tracking(-0.9)
+                        .foregroundStyle(ink)
+                        .padding(.top, 22)
+                        .contentTransition(.opacity)
+                        .animation(.easeInOut(duration: 0.2), value: homeTitle)
+                    Text(homeSubtitle)
+                        .font(.body)
+                        .lineSpacing(3)
+                        .foregroundStyle(ink.opacity(0.68))
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 330)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 10)
+                        .contentTransition(.opacity)
+                        .animation(.easeInOut(duration: 0.2), value: homeSubtitle)
+                    if handsFree.isOn && !handsFree.transcript.isEmpty {
+                        Text(handsFree.transcript)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(3)
+                            .padding(.top, 8)
+                            .padding(.horizontal, 24)
+                    }
+                    Button {
+                        composerFocused = false
+                        Task { await handsFree.toggle() }
+                    } label: {
+                        Label(handsFree.isOn ? "Stop session" : "Talk",
+                              systemImage: handsFree.isOn ? "stop.fill" : "waveform")
+                            .font(.headline)
+                            .frame(maxWidth: 320)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    .tint(handsFree.isOn ? .red : actionBlue)
+                    .padding(.top, 26)
+                    .sensoryFeedback(.impact, trigger: handsFree.isOn)
+                    if let error = handsFree.error {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .multilineTextAlignment(.center)
+                            .padding(.top, 12)
+                            .padding(.horizontal, 24)
+                    } else if !handsFree.isOn {
+                        Text("Voice stays on this iPhone. Type below if you'd rather not talk.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.top, 12)
+                            .padding(.horizontal, 24)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .center)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 8)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var homeTitle: String {
+        if handsFree.isOn {
+            if agent.isRunning { return agent.question != nil ? "Needs your answer" : "Working" }
+            return "Listening"
+        }
+        if case .ready = connection.step { return "Talk to your iPhone" }
+        if case .failed = connection.step { return "Connect your iPhone" }
+        return "Connecting…"
+    }
+
+    private var homeSubtitle: String {
+        if let error = handsFree.error { return error }
+        if handsFree.isOn {
+            if !handsFree.caption.isEmpty { return handsFree.caption }
+            return "Speak naturally — I'll tap, type and open apps for you."
+        }
+        if case .failed = connection.step {
+            return "Open Settings to reconnect, or make sure the iPhone Use WireGuard tunnel is on."
+        }
+        return "Use your voice to navigate apps, right from this iPhone."
     }
 
     /// Red dot on the gear: something in the Settings checklist stops the agent from running.
@@ -275,9 +378,9 @@ struct AgentView: View {
         Button(action: send) {
             Image(systemName: "arrow.up")
                 .font(.system(size: 15, weight: .bold))
-                .foregroundStyle(Color(.systemBackground))
+                .foregroundStyle(.white)
                 .frame(width: 34, height: 34)
-                .background(Circle().fill(canSend ? Color.primary : Color.secondary.opacity(0.4)))
+                .background(Circle().fill(canSend ? actionBlue : Color.secondary.opacity(0.35)))
         }
         .disabled(!canSend)
         .accessibilityLabel(agent.question == nil ? "Send" : "Send answer")
@@ -460,9 +563,6 @@ private struct ChatList: View {
     let openRun: RunRecord.ID?
     let select: (RunRecord.ID?) -> Void
     let reuse: (String) -> Void
-    let needsSetup: Bool
-    let openSettings: () -> Void
-    let openShortcutsGuide: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -499,44 +599,12 @@ private struct ChatList: View {
             .overlay {
                 if agent.history.isEmpty { Text("No sessions yet").foregroundStyle(.secondary) }
             }
-            Button(action: openShortcutsGuide) {
-                HStack {
-                    Label("Connect shortcuts, deeplink", systemImage: "link")
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 12)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.haptic(.plain))
-            .padding(.horizontal, 8)
-            HStack {
-                Button { select(nil) } label: {
-                    Label("Chat", systemImage: "square.and.pencil")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 14)
-                        .background(Color.accentColor, in: Capsule())
-                }
-                Spacer()
-                Button(action: openSettings) {
-                    Image(systemName: "gearshape")
-                        .font(.title3)
-                        .foregroundStyle(.primary)
-                        .frame(width: 50, height: 50)
-                        .glass(in: Circle())
-                        .overlay(alignment: .topTrailing) { if needsSetup { BadgeDot().padding(6) } }
-                }
-                .buttonStyle(.haptic(.plain))
-                .accessibilityLabel(needsSetup ? "Settings, setup needed" : "Settings")
-            }
-            .padding(.horizontal, 20)
+            Spacer(minLength: 0)
             Text("iPhone Use v\(AppVersion.display)")
                 .font(.caption2.monospaced())
                 .foregroundStyle(.tertiary)
                 .padding(.horizontal, 20)
+                .padding(.bottom, 6)
         }
         .padding(.vertical, 8)
         .frame(width: width, alignment: .leading)

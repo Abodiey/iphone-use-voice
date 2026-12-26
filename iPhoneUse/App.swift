@@ -18,6 +18,7 @@ struct IPhoneUseApp: App {
     var body: some Scene {
         WindowGroup {
             AgentView() // Settings opens from its toolbar
+            .preferredColorScheme(.light)
             .buttonStyle(.haptic(.automatic))
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
