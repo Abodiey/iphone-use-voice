@@ -180,12 +180,12 @@ struct AgentView: View {
     private var header: some View {
         HStack(spacing: 0) {
             Button { setMenu(true) } label: {
-                Image(systemName: "line.3.horizontal")
-                    .font(.title3.weight(.semibold))
-                    .frame(width: 44, height: 44)
+                Label("History", systemImage: "clock.arrow.circlepath")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(height: 44)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("Chats")
+            .accessibilityLabel("History")
             Spacer()
             HStack(spacing: 0) {
                 if handsFree.isOn && !showsHome {
@@ -240,14 +240,24 @@ struct AgentView: View {
         GeometryReader { geo in
             ScrollView {
                 VStack(spacing: 0) {
-                    AgentGlassBloom(size: 164, listening: handsFree.isOn && !agent.isRunning, visible: true)
-                        .scaleEffect(handsFree.isOn && !agent.isRunning ? 1.05 : 1)
-                        .animation(.spring(duration: 0.45, bounce: 0.19), value: handsFree.isOn)
+                    Button {
+                        composerFocused = false
+                        Task { await handsFree.toggle() }
+                    } label: {
+                        AgentGlassBloom(size: 176, listening: handsFree.isOn && !agent.isRunning, visible: true)
+                            .scaleEffect(handsFree.isOn && !agent.isRunning ? 1.05 : 1)
+                            .animation(.spring(duration: 0.45, bounce: 0.19), value: handsFree.isOn)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(handsFree.isOn ? "Stop session" : "Talk")
+                    .accessibilityHint(handsFree.isOn ? "Stop listening" : "Start listening")
+                    .sensoryFeedback(.impact(weight: .medium), trigger: handsFree.isOn)
                     Text(homeTitle)
                         .font(.system(size: 30, weight: .bold))
                         .tracking(-0.9)
                         .foregroundStyle(ink)
-                        .padding(.top, 22)
+                        .padding(.top, 18)
                         .contentTransition(.opacity)
                         .animation(.easeInOut(duration: 0.2), value: homeTitle)
                     Text(homeSubtitle)
@@ -269,22 +279,6 @@ struct AgentView: View {
                             .padding(.top, 8)
                             .padding(.horizontal, 24)
                     }
-                    Button {
-                        composerFocused = false
-                        Task { await handsFree.toggle() }
-                    } label: {
-                        Label(handsFree.isOn ? "Stop session" : "Talk",
-                              systemImage: handsFree.isOn ? "stop.fill" : "waveform")
-                            .font(.headline)
-                            .frame(maxWidth: 320)
-                            .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.large)
-                    .tint(handsFree.isOn ? .red : actionBlue)
-                    .padding(.top, 26)
-                    .sensoryFeedback(.impact, trigger: handsFree.isOn)
                     if let error = handsFree.error {
                         Text(error)
                             .font(.footnote)
@@ -292,20 +286,28 @@ struct AgentView: View {
                             .multilineTextAlignment(.center)
                             .padding(.top, 12)
                             .padding(.horizontal, 24)
-                    } else if !handsFree.isOn {
+                    } else {
+                        Label(handsFree.isOn ? "Tap the orb to stop" : "Tap the orb to talk",
+                              systemImage: handsFree.isOn ? "stop.circle.fill" : "waveform.circle.fill")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(handsFree.isOn ? Color.red : actionBlue)
+                            .padding(.top, 18)
+                    }
+                    if !handsFree.isOn {
                         Text("Voice stays on this iPhone. Type below if you'd rather not talk.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
-                            .padding(.top, 12)
+                            .padding(.top, 8)
                             .padding(.horizontal, 24)
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .center)
                 .padding(.horizontal, 22)
-                .padding(.vertical, 8)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .scrollDisabled(!composerFocused)
+            .scrollIndicators(.hidden)
         }
     }
 

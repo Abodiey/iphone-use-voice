@@ -23,19 +23,21 @@ import SwiftUI
 /// Thread-safe holder so the audio tap can append buffers without touching the main actor.
 final class SpeechRequestBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var requests: [SFSpeechAudioBufferRecognitionRequest] = []
 
-    func set(_ request: SFSpeechAudioBufferRecognitionRequest?) {
+    func set(_ requests: [SFSpeechAudioBufferRecognitionRequest]) {
         lock.lock()
-        self.request = request
+        self.requests = requests
         lock.unlock()
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
         lock.lock()
-        let request = self.request
+        let requests = self.requests
         lock.unlock()
-        request?.append(buffer)
+        for request in requests {
+            request.append(buffer)
+        }
     }
 }
 
@@ -72,14 +74,13 @@ private final class SpeechDelegate: NSObject, AVSpeechSynthesizerDelegate {
 final class HandsFree: ObservableObject {
     static let shared = HandsFree()
 
-    static let localeChoices = ["en-US", "ar-SA"]
+    static let localeChoices = ["en-US", "ar-SA", "auto"]
+    static let autoLanguageLabel = "English + Arabic (auto)"
 
     @Published var locale: String {
         didSet {
             guard locale != oldValue else { return }
             UserDefaults.standard.set(locale, forKey: "handsFreeLocale")
-            recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale))
-            if isOn { resetRecognition(keepPrefix: false) }
         }
     }
     @Published private(set) var isOn = false
@@ -89,14 +90,26 @@ final class HandsFree: ObservableObject {
     @Published private(set) var error: String?
     let meter = LevelMeter()
 
+    /// English and Arabic lanes run together on the same audio; the more confident
+    /// transcript wins, so the owner never switches a language setting.
     private var recognizer: SFSpeechRecognizer?
+    private var arabicRecognizer: SFSpeechRecognizer?
     private var engine = AVAudioEngine()
     private let synthesizer = AVSpeechSynthesizer()
     private let speechDelegate = SpeechDelegate()
     private let requestBox = SpeechRequestBox()
     private let levelBox = InputLevelBox()
-    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var recognitionTask: SFSpeechRecognitionTask?
+    private var enRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var arRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var enTask: SFSpeechRecognitionTask?
+    private var arTask: SFSpeechRecognitionTask?
+    private var enText = ""
+    private var arText = ""
+    private var enConfidence = 0.0
+    private var arConfidence = 0.0
+    private var turnBaseWords = 0
+    private var sessionInterrupted = false
+    private var lastAudioRestart = Date.distantPast
     private var tapInstalled = false
     private var generation = 0
 
@@ -168,7 +181,8 @@ final class HandsFree: ObservableObject {
     private init() {
         let saved = UserDefaults.standard.string(forKey: "handsFreeLocale") ?? "en-US"
         locale = Self.localeChoices.contains(saved) ? saved : "en-US"
-        recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale))
+        recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+        arabicRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "ar-SA"))
         speechDelegate.onFinish = { [weak self] text in
             Task { @MainActor [weak self] in self?.speechFinished(text) }
         }
@@ -190,6 +204,14 @@ final class HandsFree: ObservableObject {
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleInterruption(_:)),
             name: AVAudioSession.interruptionNotification, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleRouteChange(_:)),
+            name: AVAudioSession.routeChangeNotification, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleMediaReset(_:)),
+            name: AVAudioSession.mediaServicesWereResetNotification, object: nil
         )
     }
 
@@ -213,22 +235,27 @@ final class HandsFree: ObservableObject {
             error = "Allow Speech Recognition in Settings to talk hands-free."
             return
         }
-        guard let recognizer, recognizer.isAvailable else {
+        recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+        arabicRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "ar-SA"))
+        guard (recognizer?.isAvailable ?? false) || (arabicRecognizer?.isAvailable ?? false) else {
             error = "Speech recognition isn't available right now. Check that Siri & Dictation are on."
             return
         }
 
         BackgroundAudioManager.shared.suspended = true
+        sessionInterrupted = false
+        isOn = true
         do {
             try configureSession()
+            resetRecognition(keepPrefix: false)
             try startEngine()
         } catch {
+            isOn = false
             BackgroundAudioManager.shared.suspended = false
             self.error = "Audio failed: \(error.localizedDescription)"
             return
         }
 
-        isOn = true
         wasRunning = PhoneAgent.shared.isRunning
         voiceRunID = nil
         PhoneAgent.shared.beginListeningActivity()
@@ -237,9 +264,8 @@ final class HandsFree: ObservableObject {
         pendingBarge = nil
         suppressNextOutcomeSpeech = false
         startTimers()
-        resetRecognition(keepPrefix: false)
         refreshApps()
-        log("started locale=\(locale)")
+        log("started languages=en-US+ar-SA")
 
         if !Connection.shared.isReady {
             Task { [weak self] in
@@ -261,11 +287,21 @@ final class HandsFree: ObservableObject {
         rollTimer?.invalidate()
         rollTimer = nil
         generation += 1
-        recognitionTask?.cancel()
-        recognitionTask = nil
-        recognitionRequest?.endAudio()
-        recognitionRequest = nil
-        requestBox.set(nil)
+        enTask?.cancel()
+        arTask?.cancel()
+        enTask = nil
+        arTask = nil
+        enRequest?.endAudio()
+        arRequest?.endAudio()
+        enRequest = nil
+        arRequest = nil
+        requestBox.set([])
+        enText = ""
+        arText = ""
+        enConfidence = 0
+        arConfidence = 0
+        turnBaseWords = 0
+        sessionInterrupted = false
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
@@ -286,7 +322,10 @@ final class HandsFree: ObservableObject {
 
     private func configureSession() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker])
+        // mixWithOthers keeps the microphone usable while other apps (TikTok, music,
+        // calls on speaker) play or grab audio, instead of tearing the engine down.
+        try session.setCategory(.playAndRecord, mode: .voiceChat,
+                                options: [.defaultToSpeaker, .mixWithOthers])
         try session.setActive(true)
     }
 
@@ -327,12 +366,65 @@ final class HandsFree: ObservableObject {
 
     @objc private func handleInterruption(_ notification: Notification) {
         guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-              AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         Task { @MainActor [weak self] in
             guard let self, self.isOn else { return }
-            try? self.configureSession()
-            if !self.engine.isRunning { try? self.engine.start() }
-            self.resetRecognition(keepPrefix: false)
+            switch type {
+            case .began:
+                self.sessionInterrupted = true
+                self.log("audio interrupted")
+            case .ended:
+                self.sessionInterrupted = false
+                self.log("audio interruption ended")
+                self.restartAudio(reason: "interruption ended")
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    @objc private func handleRouteChange(_ notification: Notification) {
+        Task { @MainActor [weak self] in
+            guard let self, self.isOn else { return }
+            let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            let reason = raw.flatMap { AVAudioSession.RouteChangeReason(rawValue: $0) }
+            self.log("route change: \(String(describing: reason))")
+            if !self.engine.isRunning { self.restartAudio(reason: "route change") }
+        }
+    }
+
+    @objc private func handleMediaReset(_ notification: Notification) {
+        Task { @MainActor [weak self] in
+            guard let self, self.isOn else { return }
+            self.log("media services reset")
+            self.restartAudio(reason: "media services reset")
+        }
+    }
+
+    /// Rebuild the audio engine and both recognition lanes after an interruption,
+    /// route change, or call/TikTok grabbing the audio session.
+    private func restartAudio(reason: String) {
+        guard isOn else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastAudioRestart) > 1.2 else { return }
+        lastAudioRestart = now
+        log("audio restart (\(reason))")
+        BackgroundAudioManager.shared.suspended = true
+        engine.stop()
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        engine = AVAudioEngine()
+        recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+        arabicRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "ar-SA"))
+        do {
+            try configureSession()
+            resetRecognition(keepPrefix: false)
+            try startEngine()
+            log("audio restarted")
+        } catch {
+            log("audio restart failed: \(error.localizedDescription)")
         }
     }
 
@@ -341,11 +433,15 @@ final class HandsFree: ObservableObject {
     private func resetRecognition(keepPrefix: Bool) {
         generation += 1
         let currentGeneration = generation
-        recognitionTask?.cancel()
-        recognitionTask = nil
-        recognitionRequest?.endAudio()
-        recognitionRequest = nil
-        requestBox.set(nil)
+        enTask?.cancel()
+        arTask?.cancel()
+        enTask = nil
+        arTask = nil
+        enRequest?.endAudio()
+        arRequest?.endAudio()
+        enRequest = nil
+        arRequest = nil
+        requestBox.set([])
         if keepPrefix {
             prefixText += latestPartial
         } else {
@@ -356,12 +452,44 @@ final class HandsFree: ObservableObject {
         lastObservedText = transcript
         lastChange = nil
         submittedForCurrent = false
+        enText = ""
+        arText = ""
+        enConfidence = 0
+        arConfidence = 0
+        turnBaseWords = 0
 
-        guard isOn, let recognizer else { return }
-        guard recognizer.isAvailable else {
+        guard isOn else { return }
+        var requests: [SFSpeechAudioBufferRecognitionRequest] = []
+        if let en = recognizer, en.isAvailable {
+            let request = makeRequest(for: en)
+            enRequest = request
+            requests.append(request)
+            enTask = en.recognitionTask(with: request) { [weak self] result, error in
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == currentGeneration else { return }
+                    self.handle(result: result, error: error, arabic: false)
+                }
+            }
+        }
+        if let ar = arabicRecognizer, ar.isAvailable {
+            let request = makeRequest(for: ar)
+            arRequest = request
+            requests.append(request)
+            arTask = ar.recognitionTask(with: request) { [weak self] result, error in
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == currentGeneration else { return }
+                    self.handle(result: result, error: error, arabic: true)
+                }
+            }
+        }
+        if requests.isEmpty {
             scheduleRestart(after: 1.0)
             return
         }
+        requestBox.set(requests)
+    }
+
+    private func makeRequest(for recognizer: SFSpeechRecognizer) -> SFSpeechAudioBufferRecognitionRequest {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.taskHint = .dictation
@@ -372,26 +500,91 @@ final class HandsFree: ObservableObject {
         if !appIndex.isEmpty {
             request.contextualStrings = Array(appIndex.keys.prefix(200))
         }
-        recognitionRequest = request
-        requestBox.set(request)
-        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            Task { @MainActor [weak self] in
-                guard let self, self.generation == currentGeneration else { return }
-                self.handle(result: result, error: error)
+        return request
+    }
+
+    private func handle(result: SFSpeechRecognitionResult?, error: Error?, arabic: Bool) {
+        if let result {
+            let transcription = result.bestTranscription
+            let text = transcription.formattedString
+            let confidence = Self.averageConfidence(transcription)
+            if arabic {
+                arText = text
+                arConfidence = confidence
+            } else {
+                enText = text
+                enConfidence = confidence
             }
+            if let chosen = chooseTranscript() {
+                latestPartial = chosen
+            }
+            let words = latestPartial.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" })
+            let fresh: String
+            if turnBaseWords > 0 {
+                fresh = words.count > turnBaseWords
+                    ? words.dropFirst(turnBaseWords).joined(separator: " ")
+                    : ""
+            } else {
+                fresh = latestPartial
+            }
+            let combined = (prefixText + fresh).trimmingCharacters(in: .whitespacesAndNewlines)
+            if combined != transcript {
+                transcript = combined
+            }
+            if result.isFinal {
+                finishTurnIfPossible(force: true)
+                scheduleRestart(after: 0.25)
+            }
+        }
+        if let error, isOn {
+            log("speech error \(arabic ? "ar" : "en"): \(error.localizedDescription)")
+            scheduleRestart(after: 0.8)
         }
     }
 
-    private func handle(result: SFSpeechRecognitionResult?, error: Error?) {
-        if let result {
-            latestPartial = result.bestTranscription.formattedString
-            let combined = prefixText + latestPartial
-            transcript = combined.trimmingCharacters(in: .whitespacesAndNewlines)
-            if result.isFinal { finishTurnIfPossible(force: true) }
+    private static func averageConfidence(_ transcription: SFTranscription) -> Double {
+        let segments = transcription.segments
+        guard !segments.isEmpty else { return 0 }
+        var weighted = 0.0
+        var total = 0.0
+        for segment in segments {
+            let weight = Double(max(1, segment.substring.count))
+            weighted += Double(segment.confidence) * weight
+            total += weight
         }
-        if error != nil, isOn {
-            scheduleRestart(after: 0.7)
+        return total > 0 ? weighted / total : 0
+    }
+
+    private static func containsArabic(_ text: String) -> Bool {
+        text.unicodeScalars.contains {
+            (0x0600...0x06FF).contains($0.value) || (0x0750...0x077F).contains($0.value)
+                || (0x08A0...0x08FF).contains($0.value) || (0xFB50...0xFDFF).contains($0.value)
+                || (0xFE70...0xFEFF).contains($0.value)
         }
+    }
+
+    /// Picks the lane whose transcript is most confident and script-consistent. The
+    /// owner can switch between English and Arabic from one utterance to the next
+    /// without touching Settings.
+    private func chooseTranscript() -> String? {
+        let e = enText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let a = arText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if e.isEmpty && a.isEmpty { return nil }
+        if e.isEmpty { return a }
+        if a.isEmpty { return e }
+        let eArabic = Self.containsArabic(e)
+        let aArabic = Self.containsArabic(a)
+        let eWords = e.split(separator: " ").count
+        let aWords = a.split(separator: " ").count
+        let enScore = enConfidence + (eArabic ? 0.02 : 0.08) + min(0.05, Double(eWords) * 0.005)
+        let arScore = arConfidence + (aArabic ? 0.08 : 0.02) + min(0.05, Double(aWords) * 0.005)
+        return arScore > enScore ? a : e
+    }
+
+    private var laneSummary: String {
+        let e = enText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let a = arText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "lanes en \(String(format: "%.2f", enConfidence)) \"\(e.prefix(80))\" | ar \(String(format: "%.2f", arConfidence)) \"\(a.prefix(80))\""
     }
 
     private func scheduleRestart(after delay: Double) {
@@ -431,6 +624,13 @@ final class HandsFree: ObservableObject {
         let level = levelBox.get()
         meter.levels = (meter.levels + [level]).suffix(VoiceRecorder.levelCount)
 
+        if !engine.isRunning {
+            let retryInterval = sessionInterrupted ? 3.0 : 1.2
+            if Date().timeIntervalSince(lastAudioRestart) > retryInterval {
+                restartAudio(reason: sessionInterrupted ? "interruption held" : "engine stopped")
+            }
+        }
+
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         if text != lastObservedText {
             lastObservedText = text
@@ -445,37 +645,35 @@ final class HandsFree: ObservableObject {
         guard !text.isEmpty, let lastChange else { return }
         let quiet = Date().timeIntervalSince(lastChange)
 
-        // While the agent works, speech steers the same run (no new session and
-        // no silent stop/restart): the loop picks the message up before its next step.
+        // While the agent works, speech steers the same run right away; the loop
+        // picks the message up before its next step. 0.5 s keeps "go home" snappy
+        // without chopping normal sentences into fragments.
         if PhoneAgent.shared.isRunning && PhoneAgent.shared.question == nil && !isSpeaking {
-            if quiet > 0.95, !bargeQueued {
+            if quiet > 0.5, !bargeQueued {
                 bargeQueued = true
                 let words = normalized(text).split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-                let singleWordCommand = words.count == 1 && ["home", "back"].contains(String(words[0]))
+                let singleWordCommand = words.count == 1 && ["home", "back", "الرئيسية", "رجوع", "هوم", "بيت"].contains(String(words[0]))
                 if words.count < 2 && !singleWordCommand {
                     // Fragments like "On", "Use", "TLC" are microphone noise, not steering.
                     log("ignored fragment: \(text)")
-                    clearTurn()
-                    resetRecognition(keepPrefix: false)
+                    commitTurn()
                     return
                 }
                 if text == lastSteerText, Date().timeIntervalSince(lastSteerAt) < 3 {
-                    clearTurn()
-                    resetRecognition(keepPrefix: false)
+                    commitTurn()
                     return
                 }
                 lastSteerText = text
                 lastSteerAt = Date()
-                log("steer: \(text)")
+                log("steer: \(text) | \(laneSummary)")
                 PhoneAgent.shared.steer(text)
-                clearTurn()
-                resetRecognition(keepPrefix: false)
+                commitTurn()
             }
             return
         }
         if isSpeaking { return }
 
-        let threshold = PhoneAgent.shared.question != nil ? 0.75 : 1.0
+        let threshold = PhoneAgent.shared.question != nil ? 0.55 : 0.75
         if quiet > threshold {
             finishTurnIfPossible(force: false)
         }
@@ -497,9 +695,8 @@ final class HandsFree: ObservableObject {
         if PhoneAgent.shared.isRunning {
             if PhoneAgent.shared.question != nil {
                 submittedForCurrent = true
-                log("answer: \(text)")
-                clearTurn()
-                resetRecognition(keepPrefix: false)
+                log("answer: \(text) | \(laneSummary)")
+                commitTurn()
                 submittedForCurrent = false
                 PhoneAgent.shared.answer(text)
             }
@@ -507,9 +704,9 @@ final class HandsFree: ObservableObject {
         }
         if let appName = earlyMatchedName, isPureOpenCommand(text, appName: appName) {
             submittedForCurrent = true
-            log("early open only: \(text)")
+            log("early open only: \(text) | \(laneSummary)")
             caption = "Opened \(earlyAppName ?? appName)."
-            clearTurn()
+            commitTurn()
             return
         }
         // A single-word fragment is almost always the recognizer cutting the owner
@@ -519,28 +716,25 @@ final class HandsFree: ObservableObject {
         if words.count == 1 {
             let word = words[0]
             buildIndexIfNeeded()
-            if word == "home" {
+            if word == "home" || word == "الرئيسية" || word == "هوم" {
                 text = "Go home"
             } else if let bundle = appIndex[word] {
                 submittedForCurrent = true
-                log("single app open: \(text)")
+                log("single app open: \(text) | \(laneSummary)")
                 caption = "Opened \(text)."
-                clearTurn()
-                resetRecognition(keepPrefix: false)
+                commitTurn()
                 submittedForCurrent = false
                 Task { try? DeviceSession.shared.agentLaunch(bundleID: bundle) }
                 return
-            } else if !["hello", "hi", "hey", "thanks", "thank", "yes", "no"].contains(word) {
+            } else if !["hello", "hi", "hey", "thanks", "thank", "yes", "no", "مرحبا", "أهلا", "اهلا", "شكرا", "نعم", "لا"].contains(word) {
                 log("ignored short prompt: \(text)")
-                clearTurn()
-                resetRecognition(keepPrefix: false)
+                commitTurn()
                 return
             }
         }
         submittedForCurrent = true
-        log("prompt: \(text)")
-        clearTurn()
-        resetRecognition(keepPrefix: false)
+        log("prompt: \(text) | \(laneSummary)")
+        commitTurn()
         submittedForCurrent = false
         PhoneAgent.shared.run(prompt: text, continuing: voiceRunID)
         voiceRunID = PhoneAgent.shared.liveRun?.id
@@ -549,6 +743,23 @@ final class HandsFree: ObservableObject {
     private func clearTurn() {
         prefixText = ""
         latestPartial = ""
+        transcript = ""
+        lastObservedText = ""
+        lastChange = nil
+        submittedForCurrent = false
+        bargeQueued = false
+        turnBaseWords = 0
+        earlyBundle = nil
+        earlyAppName = nil
+        earlyMatchedName = nil
+    }
+
+    /// Ends the current utterance without cancelling the live recognition tasks.
+    /// The next words spoken are measured from the current word count, so listening
+    /// stays instant between prompts and while the agent is still finishing.
+    private func commitTurn() {
+        turnBaseWords = latestPartial.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }).count
+        prefixText = ""
         transcript = ""
         lastObservedText = ""
         lastChange = nil
@@ -574,7 +785,7 @@ final class HandsFree: ObservableObject {
         if agentRunning {
             suppressNextOutcomeSpeech = true
             submittedForCurrent = true
-            clearTurn()
+            commitTurn()
             log("stop command")
             PhoneAgent.shared.stop()
             return true
@@ -582,7 +793,7 @@ final class HandsFree: ObservableObject {
         if isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
             submittedForCurrent = true
-            clearTurn()
+            commitTurn()
             return true
         }
         return false
@@ -617,10 +828,9 @@ final class HandsFree: ObservableObject {
     private func questionChanged(_ question: String) {
         guard isOn, question != lastSpokenQuestion else { return }
         lastSpokenQuestion = question
-        clearTurn()
+        commitTurn()
         caption = question
         log("question: \(question)")
-        resetRecognition(keepPrefix: false)
     }
 
     private func runningChanged(_ running: Bool) {
@@ -628,15 +838,12 @@ final class HandsFree: ObservableObject {
         wasRunning = running
         guard isOn else { return }
         if running && !was {
-            clearTurn()
-            resetRecognition(keepPrefix: false)
             log("agent started")
             return
         }
         if !running && was {
             let outcome = PhoneAgent.shared.history.first?.outcome ?? ""
             lastSpokenQuestion = nil
-            clearTurn()
             log("agent ended: \(outcome)")
             let clean: String
             if outcome.hasPrefix("done: ") { clean = String(outcome.dropFirst(6)) }
@@ -647,8 +854,8 @@ final class HandsFree: ObservableObject {
                 caption = clean
                 log("caption: \(clean)")
             }
-            resetRecognition(keepPrefix: false)
-            submittedForCurrent = false
+            // Keep the live recognition tasks running so the next command is heard
+            // immediately instead of waiting for a fresh recognizer to warm up.
         }
     }
 
@@ -762,7 +969,7 @@ struct HandsFreeBar: View {
                     .frame(width: 42, height: 42)
                 Text(status).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Text(handsFree.locale == "ar-SA" ? "ع" : "EN").font(.caption2.monospaced()).foregroundStyle(.tertiary)
+                Text("EN · ع").font(.caption2.monospaced()).foregroundStyle(.tertiary)
             }
             if !handsFree.transcript.isEmpty {
                 Text(handsFree.transcript)

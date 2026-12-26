@@ -37,11 +37,22 @@ final class LLMSettings: ObservableObject {
     static let openRouterURL = "https://openrouter.ai/api/v1"
     /// OpenCode Go exposes an OpenAI-compatible endpoint at this base URL.
     static let defaultCustomURL = "https://opencode.ai/inference/go/openai/v1"
-    static let defaultModel = "glm-5.3-flash"
+    static let defaultModel = "deepseek-v4.1-flash-fast"
     /// Bump to push a changed default prompt into an existing install.
     static let defaultSystemPromptVersion = "3"
     /// The "Use …" buttons under the model row.
     static let quickModels = [(name: "Haiku", id: "anthropic/claude-haiku-5.5"), (name: "Sonnet", id: "anthropic/claude-sonnet-5.5")]
+    /// Curated OpenCode Go models for quick testing from Settings.
+    static let openCodeQuickModels: [(name: String, id: String)] = [
+        ("DeepSeek V4.1 Fast", "deepseek-v4.1-flash-fast"),
+        ("GLM 5.3 Flash", "glm-5.3-flash"),
+        ("Claude Haiku 5.5", "claude-haiku-5-5"),
+        ("DeepSeek V4.1 Flash", "deepseek-v4.1-flash"),
+        ("GPT-6 Luna", "gpt-6-luna"),
+        ("GLM 5.3", "glm-5.3"),
+        ("Kimi K3", "kimi-k3"),
+        ("Qwen 3.8 Flash", "qwen3.8-flash"),
+    ]
     /// Fast OpenRouter transcription models, first is the default.
     static let voiceModels = [
         "openai/whisper-large-v3-turbo",

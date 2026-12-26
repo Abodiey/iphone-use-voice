@@ -220,7 +220,8 @@ final class PhoneAgent: ObservableObject {
     // Lock Screen / Dynamic Island mirror of the log. iOS only lets an app create a
     // Live Activity while it is in the foreground, so HandsFree opens one when Talk
     // is tapped; tasks started later (even after an early app launch) reuse it.
-    private func requestActivityIfNeeded(prompt: String) -> Bool {
+    private func requestActivityIfNeeded(prompt: String, running: Bool = true,
+                                         listening: Bool = false, line: String = "Working") -> Bool {
         if let activity, activity.activityState == .active || activity.activityState == .stale {
             activityState.prompt = prompt
             return true
@@ -228,7 +229,8 @@ final class PhoneAgent: ObservableObject {
         for old in Activity<AgentActivityAttributes>.activities {
             Task { await old.end(nil, dismissalPolicy: .immediate) }
         }
-        var state = AgentActivityAttributes.ContentState(step: 0, line: "Starting", running: true, prompt: prompt, listening: false)
+        var state = AgentActivityAttributes.ContentState(step: 0, line: line, running: running,
+                                                         prompt: prompt, listening: listening)
         do {
             let requested = try Activity.request(
                 attributes: AgentActivityAttributes(prompt: prompt, startedAt: .now),
@@ -241,27 +243,27 @@ final class PhoneAgent: ObservableObject {
         } catch {
             appLog.error("Live Activity failed to start: \(error.localizedDescription, privacy: .public)")
             Connection.debugLog("activity: request failed: \(error.localizedDescription)")
-            state.line = "Starting"
             activityState = state
             return false
         }
     }
 
     private func ensureActivity(prompt: String) {
+        let listening = HandsFree.shared.isOn
         if let activity, activity.activityState == .active || activity.activityState == .stale {
             activityState.prompt = prompt
             activityState.running = true
-            activityState.listening = false
+            activityState.listening = listening
             activityState.step = 0
-            activityState.line = "Starting"
+            activityState.line = "Working"
             pushActivityState()
             return
         }
         guard requestActivityIfNeeded(prompt: prompt) else { return }
         activityState.running = true
-        activityState.listening = false
+        activityState.listening = listening
         activityState.step = 0
-        activityState.line = "Starting"
+        activityState.line = "Working"
         pushActivityState()
     }
 
@@ -288,13 +290,14 @@ final class PhoneAgent: ObservableObject {
     /// Activity alive for the whole hands-free session, showing the current line.
     func beginListeningActivity() {
         if activity == nil || !(activity?.activityState == .active || activity?.activityState == .stale) {
-            guard requestActivityIfNeeded(prompt: "Hands-free") else { return }
+            guard requestActivityIfNeeded(prompt: "Hands-free", running: false,
+                                          listening: true, line: "Listening") else { return }
         }
         activityState.prompt = "Hands-free"
         activityState.running = false
         activityState.listening = true
         activityState.step = 0
-        activityState.line = "Listening…"
+        activityState.line = "Listening"
         pushActivityState()
     }
 
@@ -305,6 +308,7 @@ final class PhoneAgent: ObservableObject {
         activityState.line = "Stopped"
         let content = ActivityContent(state: activityState, staleDate: nil)
         self.activity = nil
+        Connection.debugLog("activity: ended")
         Task { await activity.end(content, dismissalPolicy: .immediate) }
     }
 
@@ -320,6 +324,7 @@ final class PhoneAgent: ObservableObject {
             Task { await activity.update(content) }
         } else {
             self.activity = nil
+            Connection.debugLog("activity: ended")
             Task { await activity.end(content, dismissalPolicy: .after(.now.addingTimeInterval(12))) }
         }
     }

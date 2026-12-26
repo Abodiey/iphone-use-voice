@@ -61,15 +61,11 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Picker("Hands-free language", selection: $handsFree.locale) {
-                        ForEach(HandsFree.localeChoices, id: \.self) { code in
-                            Text(code == "ar-SA" ? "العربية (السعودية)" : "English (US)").tag(code)
-                        }
-                    }
+                    LabeledContent("Languages", value: "English + Arabic (automatic)")
                 } header: {
                     Text("Hands-free Voice")
                 } footer: {
-                    Text("The Talk button listens continuously with on-device Apple speech and speaks replies. English and Arabic use separate recognizers; pick the one you are speaking.")
+                    Text("Tap the big orb to start or stop. English and Arabic are both heard automatically — no setting to switch — and replies stay on screen so the microphone never stops listening.")
                 }
 
                 Section {
@@ -239,6 +235,21 @@ private struct LLMSettingsView: View {
                         }
                     }
                     Toggle("Use ultrafast if available (more expensive)", isOn: $settings.fastTier)
+                } else if settings.provider == .custom {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(LLMSettings.openCodeQuickModels, id: \.id) { model in
+                                Button(model.name) { settings.model = model.id }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(settings.model == model.id)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    Text("Tap Model above to search the full list. Current: \(settings.model)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             } footer: {
                 if settings.provider == .openRouter {

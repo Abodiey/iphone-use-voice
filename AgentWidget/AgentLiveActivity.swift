@@ -68,9 +68,9 @@ struct AgentLiveActivity: Widget {
                     .foregroundStyle(compactTint(context))
             } compactTrailing: {
                 Text(compactText(context))
-                    .font(.caption2)
+                    .font(.caption2.weight(.semibold))
                     .lineLimit(1)
-                    .frame(maxWidth: 56)
+                    .minimumScaleFactor(0.7)
             } minimal: {
                 Image(systemName: "waveform")
             }
@@ -85,20 +85,14 @@ private func compactIcon(_ context: ActivityViewContext<AgentActivityAttributes>
 }
 
 private func compactTint(_ context: ActivityViewContext<AgentActivityAttributes>) -> Color {
-    if context.state.running || context.state.listening { return .orange }
+    if context.state.running || context.state.listening { return .blue }
     return .green
 }
 
 private func compactText(_ context: ActivityViewContext<AgentActivityAttributes>) -> String {
-    if context.state.running { return compactLine(context.state.line) }
+    if context.state.running { return "Working" }
     if context.state.listening { return "Listening" }
     return "Done"
-}
-
-private func compactLine(_ line: String) -> String {
-    let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
-    if clean.isEmpty { return "…" }
-    return String(clean.prefix(12)) + (clean.count > 12 ? "…" : "")
 }
 
 private struct StatusText: View {
@@ -106,12 +100,12 @@ private struct StatusText: View {
 
     var body: some View {
         if context.state.running {
-            Text("Step \(context.state.step)")
+            Text(context.state.step > 0 ? "Step \(context.state.step)" : "Working")
                 .monospacedDigit()
         } else if context.state.listening {
             Text("Listening")
         } else {
-            Text("Finished")
+            Text("Done")
         }
     }
 }
@@ -139,7 +133,7 @@ private struct VoiceBars: View {
         HStack(alignment: .center, spacing: 2) {
             ForEach(heights.indices, id: \.self) { index in
                 Capsule()
-                    .fill(active ? Color.orange : Color.secondary.opacity(0.35))
+                    .fill(active ? Color.blue : Color.secondary.opacity(0.35))
                     .frame(width: 2.5, height: active ? heights[index] : 4)
             }
         }

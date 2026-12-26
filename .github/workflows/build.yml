@@ -69,13 +69,13 @@ jobs:
           test -d "$APP"
           BUNDLE_ID="com.abdullah.iphoneagent"
           /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.5.0" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.6.0" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" "$APP/Info.plist"
           (/usr/libexec/PlistBuddy -c "Set :UIUserInterfaceStyle Light" "$APP/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :UIUserInterfaceStyle string Light" "$APP/Info.plist")
           if [ -d "$APP/PlugIns/TunnelProvider.appex" ]; then rm -rf "$APP/PlugIns/TunnelProvider.appex"; fi
           if [ -d "$APP/PlugIns/AgentWidget.appex" ]; then
             /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID.AgentWidget" "$APP/PlugIns/AgentWidget.appex/Info.plist"
-            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.5.0" "$APP/PlugIns/AgentWidget.appex/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.6.0" "$APP/PlugIns/AgentWidget.appex/Info.plist"
             /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" "$APP/PlugIns/AgentWidget.appex/Info.plist"
             (/usr/libexec/PlistBuddy -c "Set :UIUserInterfaceStyle Light" "$APP/PlugIns/AgentWidget.appex/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :UIUserInterfaceStyle string Light" "$APP/PlugIns/AgentWidget.appex/Info.plist")
           fi

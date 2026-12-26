@@ -55,7 +55,27 @@ struct ModelSelectionView: View {
                 } footer: {
                     Text("The model needs image input and tool calls.")
                 }
-                Section("Models") {
+                if settings.provider == .custom {
+                    Section("Quick picks") {
+                        ForEach(LLMSettings.openCodeQuickModels, id: \.id) { model in
+                            Button { choose(model.id) } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(model.name).foregroundStyle(.primary)
+                                        Text(model.id).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if model.id == settings.model {
+                                        Image(systemName: "checkmark").accessibilityLabel("Selected")
+                                    }
+                                }
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(.haptic(.plain))
+                        }
+                    }
+                }
+                Section("All models") {
                     ForEach(matches, id: \.self) { id in
                         Button { choose(id) } label: {
                             HStack {
