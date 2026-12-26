@@ -20,24 +20,32 @@ import Foundation
 import Speech
 import SwiftUI
 
-/// Thread-safe holder so the audio tap can append buffers without touching the main actor.
+/// Thread-safe holder so the audio tap can feed both language lanes without touching the main actor.
 final class SpeechRequestBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var requests: [SFSpeechAudioBufferRecognitionRequest] = []
+    private var english: SFSpeechAudioBufferRecognitionRequest?
+    private var arabic: SFSpeechAudioBufferRecognitionRequest?
 
-    func set(_ requests: [SFSpeechAudioBufferRecognitionRequest]) {
+    func set(_ request: SFSpeechAudioBufferRecognitionRequest?, arabic lane: Bool) {
         lock.lock()
-        self.requests = requests
+        if lane { arabic = request } else { english = request }
+        lock.unlock()
+    }
+
+    func clear() {
+        lock.lock()
+        english = nil
+        arabic = nil
         lock.unlock()
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
         lock.lock()
-        let requests = self.requests
+        let en = english
+        let ar = arabic
         lock.unlock()
-        for request in requests {
-            request.append(buffer)
-        }
+        en?.append(buffer)
+        ar?.append(buffer)
     }
 }
 
@@ -109,6 +117,8 @@ final class HandsFree: ObservableObject {
     private var arConfidence = 0.0
     private var enAlive = false
     private var arAlive = false
+    private var enRestartScheduled = false
+    private var arRestartScheduled = false
     private var turnBaseWords = 0
     private var sessionInterrupted = false
     private var lastAudioRestart = Date.distantPast
@@ -298,11 +308,15 @@ final class HandsFree: ObservableObject {
         arRequest?.endAudio()
         enRequest = nil
         arRequest = nil
-        requestBox.set([])
+        requestBox.clear()
         enText = ""
         arText = ""
         enConfidence = 0
         arConfidence = 0
+        enAlive = false
+        arAlive = false
+        enRestartScheduled = false
+        arRestartScheduled = false
         turnBaseWords = 0
         sessionInterrupted = false
         if tapInstalled {
@@ -444,7 +458,9 @@ final class HandsFree: ObservableObject {
         arRequest?.endAudio()
         enRequest = nil
         arRequest = nil
-        requestBox.set([])
+        requestBox.clear()
+        enRestartScheduled = false
+        arRestartScheduled = false
         if keepPrefix {
             prefixText += latestPartial
         } else {
@@ -464,36 +480,74 @@ final class HandsFree: ObservableObject {
         turnBaseWords = 0
 
         guard isOn else { return }
-        var requests: [SFSpeechAudioBufferRecognitionRequest] = []
-        if let en = recognizer, en.isAvailable {
-            let request = makeRequest(for: en)
-            enRequest = request
-            requests.append(request)
-            enAlive = true
-            enTask = en.recognitionTask(with: request) { [weak self] result, error in
-                Task { @MainActor [weak self] in
-                    guard let self, self.generation == currentGeneration else { return }
-                    self.handle(result: result, error: error, arabic: false)
-                }
-            }
-        }
-        if let ar = arabicRecognizer, ar.isAvailable {
-            let request = makeRequest(for: ar)
-            arRequest = request
-            requests.append(request)
-            arAlive = true
-            arTask = ar.recognitionTask(with: request) { [weak self] result, error in
-                Task { @MainActor [weak self] in
-                    guard let self, self.generation == currentGeneration else { return }
-                    self.handle(result: result, error: error, arabic: true)
-                }
-            }
-        }
-        if requests.isEmpty {
+        startLane(arabic: false, generation: currentGeneration)
+        startLane(arabic: true, generation: currentGeneration)
+        if !enAlive && !arAlive {
             scheduleRestart(after: 1.0)
+        }
+    }
+
+    /// Starts one language lane on the shared audio tap. Called both for a full reset
+    /// and independently when a single lane ends on silence or an error, so the other
+    /// language keeps listening without interruption.
+    private func startLane(arabic: Bool, generation currentGeneration: Int) {
+        let laneRecognizer = arabic ? arabicRecognizer : recognizer
+        guard let laneRecognizer, laneRecognizer.isAvailable else {
+            if arabic { arAlive = false } else { enAlive = false }
             return
         }
-        requestBox.set(requests)
+        if arabic {
+            arTask?.cancel()
+            arTask = nil
+            arRequest?.endAudio()
+            arRequest = nil
+            arText = ""
+            arConfidence = 0
+        } else {
+            enTask?.cancel()
+            enTask = nil
+            enRequest?.endAudio()
+            enRequest = nil
+            enText = ""
+            enConfidence = 0
+        }
+        let request = makeRequest(for: laneRecognizer)
+        requestBox.set(request, arabic: arabic)
+        if arabic {
+            arRequest = request
+            arAlive = true
+        } else {
+            enRequest = request
+            enAlive = true
+        }
+        let task = laneRecognizer.recognitionTask(with: request) { [weak self] result, error in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == currentGeneration else { return }
+                self.handle(result: result, error: error, arabic: arabic)
+            }
+        }
+        if arabic { arTask = task } else { enTask = task }
+    }
+
+    private func scheduleLaneRestart(arabic: Bool, after delay: Double) {
+        guard isOn else { return }
+        let scheduledGeneration = generation
+        if arabic {
+            if arRestartScheduled { return }
+            arRestartScheduled = true
+        } else {
+            if enRestartScheduled { return }
+            enRestartScheduled = true
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int(delay * 1000)))
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if arabic { self.arRestartScheduled = false } else { self.enRestartScheduled = false }
+                guard self.isOn, self.generation == scheduledGeneration else { return }
+                self.startLane(arabic: arabic, generation: scheduledGeneration)
+            }
+        }
     }
 
     private func makeRequest(for recognizer: SFSpeechRecognizer) -> SFSpeechAudioBufferRecognitionRequest {
@@ -541,7 +595,7 @@ final class HandsFree: ObservableObject {
             if result.isFinal {
                 finishTurnIfPossible(force: true)
                 if arabic { arAlive = false } else { enAlive = false }
-                if !enAlive && !arAlive { scheduleRestart(after: 0.2) }
+                scheduleLaneRestart(arabic: arabic, after: 0.15)
             }
         }
         if let error, isOn {
@@ -551,9 +605,7 @@ final class HandsFree: ObservableObject {
             if !silent {
                 log("speech error \(arabic ? "ar" : "en") (code \(code)): \(error.localizedDescription)")
             }
-            if !enAlive && !arAlive {
-                scheduleRestart(after: silent ? 0.15 : 0.8)
-            }
+            scheduleLaneRestart(arabic: arabic, after: silent ? 0.2 : 0.8)
         }
     }
 
