@@ -199,7 +199,7 @@ enum Decide {
     }
 
     /// One chat completion; returns the assistant message and the service tier that served it.
-    static func complete(messages: [[String: Any]], config: LLMConfig) async throws -> (reply: [String: Any], tier: String) {
+    static func complete(messages: [[String: Any]], config: LLMConfig, maxTokens: Int = 1536) async throws -> (reply: [String: Any], tier: String) {
         var request = URLRequest(url: config.chatURL)
         request.httpMethod = "POST"
         request.timeoutInterval = 22
@@ -215,7 +215,7 @@ enum Decide {
             "messages": messages,
             "tools": tools,
             "tool_choice": "auto",
-            "max_tokens": 1024,
+            "max_tokens": maxTokens,
         ]
         // Faster, pricier serving where the model has it (e.g. Claude Opus 5); ignored elsewhere.
         if config.fastTier { body["service_tier"] = "fast" }
@@ -272,6 +272,11 @@ enum Decide {
             + ((usage?["cost_details"] as? [String: Any])?["upstream_inference_cost"] as? Double ?? 0)
             + ((usage?["opencode"] as? [String: Any])?["list_cost"] as? Double ?? 0)
         // Echo back only what the API accepts in history.
+        let contentStr = (message["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasCalls = (message["tool_calls"] as? [[String: Any]])?.isEmpty == false
+        if contentStr.isEmpty && !hasCalls && maxTokens < 2048 {
+            return try await complete(messages: messages, config: config, maxTokens: 2048)
+        }
         var reply: [String: Any] = ["role": "assistant", "content": message["content"] as? String ?? ""]
         if let calls = message["tool_calls"] { reply["tool_calls"] = calls }
         // OpenRouter reports the fast tier as "priority".

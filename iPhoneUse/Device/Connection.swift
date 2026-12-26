@@ -48,6 +48,23 @@ final class Connection: ObservableObject {
         connecting = nil
     }
 
+    /// Quietly verifies the tunnel is still alive after returning from background,
+    /// without flashing the connecting UI unless it actually dropped.
+    func ensureAlive() async {
+        guard isReady else {
+            await connect(force: true)
+            return
+        }
+        if connecting != nil { return }
+        let alive = await Task.detached(priority: .userInitiated) {
+            let device = DeviceSession.shared
+            return device.adapterHandle != nil && (try? device.isDeveloperDiskImageMounted()) == true
+        }.value
+        if !alive {
+            await connect(force: true)
+        }
+    }
+
     private func run(userInitiated: Bool) async {
         guard hasPairingFile else {
             step = .failed("Import a pairing file in Settings.")

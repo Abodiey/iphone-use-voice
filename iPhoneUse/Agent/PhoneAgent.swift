@@ -58,6 +58,7 @@ final class PhoneAgent: ObservableObject {
     private var activityState = AgentActivityAttributes.ContentState(step: 0, line: "Starting", running: true, prompt: "", listening: false)
 
     private static let historyLimit = 50
+    nonisolated(unsafe) private static var liveScreenUnsupported = false
     nonisolated private static let logURL = URL.documentsDirectory.appending(path: "agent.log")
     private static let historyURL = URL.documentsDirectory.appending(path: "history.json")
     private static let conversationURL = URL.documentsDirectory.appending(path: "session.json")
@@ -495,13 +496,18 @@ final class PhoneAgent: ObservableObject {
             }
         }
         var messages = Decide.firstMessages(task: prompt, config: config, previous: previous)
-        do {
-            try LiveScreen.shared.start(device)
-        } catch {
-            // Internal detail; keep it out of the visible transcript/caption.
-            appLog.notice("Live screen unavailable; using screenshots: \(error.localizedDescription, privacy: .public)")
+        if !Self.liveScreenUnsupported {
+            do {
+                try LiveScreen.shared.start(device)
+            } catch {
+                if error.localizedDescription.contains("27.0") || error.localizedDescription.contains("9021") {
+                    Self.liveScreenUnsupported = true
+                }
+                // Internal detail; keep it out of the visible transcript/caption.
+                appLog.notice("Live screen unavailable; using screenshots: \(error.localizedDescription, privacy: .public)")
+            }
         }
-        defer { LiveScreen.shared.stop() }
+        defer { if !Self.liveScreenUnsupported { LiveScreen.shared.stop() } }
 
         for step in 1...config.maxSteps {
             if Task.isCancelled { return "stopped" }
@@ -706,14 +712,15 @@ final class PhoneAgent: ObservableObject {
 
     nonisolated private static let arabicKeyMap: [Character: CGPoint] = {
         var map: [Character: CGPoint] = [:]
+        // Measured from WDA element tree on iPhone 15 (393x852, iOS 26.7.3).
         let rows: [(y: CGFloat, keys: [Character])] = [
-            (0.693, ["ض", "ص", "ث", "ق", "ف", "غ", "ع", "ه", "خ", "ح", "ج"]),
-            (0.756, ["ش", "س", "ي", "ب", "ل", "ا", "ت", "ن", "م", "ك", "ة"]),
-            (0.820, ["ء", "ظ", "ط", "ذ", "د", "ز", "ر", "و", "ى"]),
+            (0.6984, ["ض", "ص", "ث", "ق", "ف", "غ", "ع", "ه", "خ", "ح", "ج"]),
+            (0.7617, ["ش", "س", "ي", "ب", "ل", "ا", "ت", "ن", "م", "ك", "ة"]),
+            (0.8251, ["ء", "ظ", "ط", "ذ", "د", "ز", "ر", "و", "ى"]),
         ]
         for row in rows {
             for (col, ch) in row.keys.enumerated() {
-                map[ch] = CGPoint(x: 0.054 + CGFloat(col) * 0.0891, y: row.y)
+                map[ch] = CGPoint(x: 0.0558 + CGFloat(col) * 0.0893, y: row.y)
             }
         }
         return map
@@ -727,26 +734,55 @@ final class PhoneAgent: ObservableObject {
         }
     }
 
-    nonisolated private static func hasArabicKeyboard(in data: Data) -> Bool {
+    private enum KeyboardKind { case arabic, english, unknown }
+
+    nonisolated private static func detectKeyboard(in data: Data) -> KeyboardKind {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let fullImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return false }
+              let fullImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return .unknown }
         let h = fullImage.height
         let w = fullImage.width
-        let kbRect = CGRect(x: 0, y: CGFloat(h) * 0.65, width: CGFloat(w), height: CGFloat(h) * 0.27).integral
-        guard kbRect.width >= 16, kbRect.height >= 16, let kb = fullImage.cropping(to: kbRect) else { return false }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .fast
-        request.usesLanguageCorrection = false
-        request.recognitionLanguages = ["ar-SA"]
-        let handler = VNImageRequestHandler(cgImage: kb, options: [:])
-        try? handler.perform([request])
-        for obs in request.results ?? [] {
-            if let s = obs.topCandidates(1).first?.string,
-               s.unicodeScalars.contains(where: { (0x0621...0x064A).contains($0.value) }) {
-                return true
+        let kbRect = CGRect(x: 0, y: CGFloat(h) * 0.65, width: CGFloat(w), height: CGFloat(h) * 0.28).integral
+        guard kbRect.width >= 16, kbRect.height >= 16, let kb = fullImage.cropping(to: kbRect) else { return .unknown }
+
+        func recognize(languages: [String]) -> [String] {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = false
+            request.recognitionLanguages = languages
+            let handler = VNImageRequestHandler(cgImage: kb, options: [:])
+            try? handler.perform([request])
+            return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        }
+
+        let enTexts = recognize(languages: ["en-US"])
+        let enJoined = enTexts.joined(separator: " ")
+        var latinKeys = 0
+        for token in enJoined.split(whereSeparator: { $0.isWhitespace }) {
+            let upper = token.uppercased()
+            if upper.count == 1, let c = upper.first, ("A"..."Z").contains(c) {
+                latinKeys += 1
+            } else if upper == "SPACE" || upper == "RETURN" {
+                latinKeys += 2
             }
         }
-        return false
+
+        let arTexts = recognize(languages: ["ar-SA"])
+        let arJoined = arTexts.joined(separator: " ")
+        let arabicCount = arJoined.unicodeScalars.filter { (0x0621...0x064A).contains($0.value) }.count
+        let hasArabicDigits = arJoined.contains("١٢٣") || arJoined.contains("أعداد")
+
+        let result: KeyboardKind
+        if hasArabicDigits || arabicCount >= 3 {
+            result = .arabic
+        } else if latinKeys >= 3 {
+            result = .english
+        } else if arabicCount >= 1 {
+            result = .arabic
+        } else {
+            result = .unknown
+        }
+        Connection.debugLog("kb: \(result) ar=\(arabicCount) lat=\(latinKeys) en=[\(enJoined.prefix(40))] arTxt=[\(arJoined.prefix(40))]")
+        return result
     }
 
     nonisolated private static func normalizeForArabicKeyboard(_ text: String) -> String {
@@ -782,16 +818,32 @@ final class PhoneAgent: ObservableObject {
         }
         let normalized = normalizeForArabicKeyboard(text)
         var currentShot = screenshot
-        if !hasArabicKeyboard(in: currentShot) {
-            let globe = CGPoint(x: 0.108, y: 0.950)
-            for _ in 0..<2 {
-                try Task.checkCancellation()
-                try device.agentTouch(from: globe, to: globe)
-                try await Task.sleep(for: .milliseconds(450))
-                if let fresh = try? device.agentScreenshot() {
-                    currentShot = fresh
-                    if hasArabicKeyboard(in: currentShot) { break }
-                }
+        var kind = detectKeyboard(in: currentShot)
+        if kind != .arabic, let fresh = try? device.agentScreenshot() {
+            currentShot = fresh
+            kind = detectKeyboard(in: currentShot)
+        }
+        // Only tap Globe while English is positively confirmed (or once on unknown).
+        // Never double-toggle blindly when OCR is uncertain, or Arabic flips back to English.
+        let globe = CGPoint(x: 0.1069, y: 0.9601)
+        if kind == .unknown {
+            try Task.checkCancellation()
+            try device.agentTouch(from: globe, to: globe)
+            try await Task.sleep(for: .milliseconds(500))
+            if let fresh = try? device.agentScreenshot() {
+                currentShot = fresh
+                kind = detectKeyboard(in: currentShot)
+            }
+        }
+        for _ in 0..<3 where kind == .english {
+            try Task.checkCancellation()
+            try device.agentTouch(from: globe, to: globe)
+            try await Task.sleep(for: .milliseconds(500))
+            if let fresh = try? device.agentScreenshot() {
+                currentShot = fresh
+                kind = detectKeyboard(in: currentShot)
+            } else {
+                break
             }
         }
         var asciiBuf = ""
@@ -799,11 +851,11 @@ final class PhoneAgent: ObservableObject {
             try Task.checkCancellation()
             if ch == " " {
                 if !asciiBuf.isEmpty { try device.agentType(asciiBuf); asciiBuf = "" }
-                let spacePt = CGPoint(x: 0.439, y: 0.883)
+                let spacePt = CGPoint(x: 0.4402, y: 0.8885)
                 try device.agentTouch(from: spacePt, to: spacePt)
             } else if ch == "\n" {
                 if !asciiBuf.isEmpty { try device.agentType(asciiBuf); asciiBuf = "" }
-                let retPt = CGPoint(x: 0.868, y: 0.883)
+                let retPt = CGPoint(x: 0.8702, y: 0.8885)
                 try device.agentTouch(from: retPt, to: retPt)
             } else if let pt = arabicKeyMap[ch] {
                 if !asciiBuf.isEmpty { try device.agentType(asciiBuf); asciiBuf = "" }
@@ -843,7 +895,7 @@ final class PhoneAgent: ObservableObject {
         "delete", "remove", "erase", "uninstall", "log out", "sign out", "transfer", "subscribe",
         "confirm", "slide to", "place order", "reply", "call", "share", "allow", "grant",
         "إرسال", "ارسال", "نشر", "دفع", "شراء", "اشتر", "اطلب", "حذف", "مسح", "إزالة", "ازالة",
-        "إلغاء", "الغاء", "خروج", "تحويل", "تأكيد", "تاكيد", "اشتراك", "رد", "اتصال", "مشاركة", "سماح",
+        "خروج", "تحويل", "تأكيد", "تاكيد", "اشتراك", "رد", "اتصال", "مشاركة", "سماح",
     ]
 
     /// Text under the point, if it looks like a send/pay/delete-style control.

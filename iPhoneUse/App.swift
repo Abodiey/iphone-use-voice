@@ -28,7 +28,7 @@ struct IPhoneUseApp: App {
                     // The tunnel often dies while suspended. Don't swap it under a running agent.
                     wasInBackground = false
                     if !PhoneAgent.shared.isRunning {
-                        Task { await Connection.shared.connect(force: true) }
+                        Task { await Connection.shared.ensureAlive() }
                     }
                 default:
                     break

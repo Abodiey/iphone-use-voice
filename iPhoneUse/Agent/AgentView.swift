@@ -145,6 +145,7 @@ struct AgentView: View {
                             }
                             .padding()
                         }
+                        .clipped()
                         .defaultScrollAnchor(.bottom)
                         .scrollDismissesKeyboard(.interactively)
                     }
@@ -166,64 +167,85 @@ struct AgentView: View {
     private var homeBottomDock: some View {
         VStack(spacing: 10) {
             if showComposerOnHome {
-                composer
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-            HStack(spacing: 10) {
-                Button {
-                    composerFocused = false
-                    toggleSession()
-                } label: {
-                    HStack(spacing: 10) {
-                        if isSessionActive {
-                            Image(systemName: "stop.fill").font(.headline)
-                        } else if isConnected {
-                            Image(systemName: "waveform").font(.title3.weight(.semibold))
+                HStack(alignment: .bottom, spacing: 10) {
+                    composerBody
+                    Button {
+                        withAnimation(.snappy) {
+                            composerFocused = false
+                            showComposerOnHome = false
                         }
-                        Text(isSessionActive ? "Stop session" : (isConnected ? "Start session" : "Connecting…"))
-                            .font(.headline)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(ink)
+                            .frame(width: 48, height: 48)
+                            .background(.white.opacity(0.88), in: Circle())
+                            .overlay(Circle().strokeBorder(ink.opacity(0.08), lineWidth: 1))
+                            .shadow(color: .black.opacity(0.06), radius: 8, y: 4)
                     }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 20)
-                    .frame(maxWidth: .infinity, minHeight: 58)
-                    .background {
-                        Capsule()
-                            .fill(LinearGradient(
-                                colors: isSessionActive
-                                    ? [Color(red: 0.85, green: 0.17, blue: 0.23), Color(red: 0.72, green: 0.08, blue: 0.17)]
-                                    : [Color(red: 0.07, green: 0.42, blue: 0.92), actionBlue, Color(red: 0.18, green: 0.23, blue: 0.78)],
-                                startPoint: .topLeading, endPoint: .bottomTrailing
-                            ))
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.24), lineWidth: 1))
-                            .shadow(color: (isSessionActive ? Color.red : actionBlue).opacity(0.22), radius: 14, y: 7)
-                    }
-                    .contentShape(Capsule())
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Hide keyboard")
                 }
-                .buttonStyle(.plain)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isSessionActive)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else {
+                HStack(spacing: 10) {
+                    Button {
+                        composerFocused = false
+                        toggleSession()
+                    } label: {
+                        HStack(spacing: 10) {
+                            if isSessionActive {
+                                Image(systemName: "stop.fill").font(.headline)
+                            } else if isConnected {
+                                Image(systemName: "waveform").font(.title3.weight(.semibold))
+                            }
+                            Text(isSessionActive ? "Stop session" : (isConnected ? "Start session" : "Connecting…"))
+                                .font(.headline)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 20)
+                        .frame(maxWidth: .infinity, minHeight: 58)
+                        .background {
+                            Capsule()
+                                .fill(LinearGradient(
+                                    colors: isSessionActive
+                                        ? [Color(red: 0.85, green: 0.17, blue: 0.23), Color(red: 0.72, green: 0.08, blue: 0.17)]
+                                        : [Color(red: 0.07, green: 0.42, blue: 0.92), actionBlue, Color(red: 0.18, green: 0.23, blue: 0.78)],
+                                    startPoint: .topLeading, endPoint: .bottomTrailing
+                                ))
+                                .overlay(Capsule().strokeBorder(.white.opacity(0.24), lineWidth: 1))
+                                .shadow(color: (isSessionActive ? Color.red : actionBlue).opacity(0.22), radius: 14, y: 7)
+                        }
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isSessionActive)
 
-                Button {
-                    withAnimation(.snappy) {
-                        showComposerOnHome.toggle()
-                        composerFocused = showComposerOnHome
+                    Button {
+                        withAnimation(.snappy) {
+                            showComposerOnHome = true
+                            composerFocused = true
+                        }
+                    } label: {
+                        Image(systemName: "keyboard")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(ink)
+                            .frame(width: 58, height: 58)
+                            .background(.white.opacity(0.88), in: Circle())
+                            .overlay(Circle().strokeBorder(ink.opacity(0.08), lineWidth: 1))
+                            .shadow(color: .black.opacity(0.06), radius: 8, y: 4)
                     }
-                } label: {
-                    Image(systemName: showComposerOnHome ? "xmark" : "keyboard")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(ink)
-                        .frame(width: 58, height: 58)
-                        .background(.white.opacity(0.88), in: Circle())
-                        .overlay(Circle().strokeBorder(ink.opacity(0.08), lineWidth: 1))
-                        .shadow(color: .black.opacity(0.06), radius: 8, y: 4)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Type a message")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showComposerOnHome ? "Hide keyboard" : "Type a message")
+                .padding(.horizontal, 20)
+                Text(isSessionActive ? "On-device mic active · tap Stop anytime" : "Pause or stop anytime")
+                    .font(.footnote)
+                    .foregroundStyle(ink.opacity(0.62))
+                    .padding(.bottom, 6)
             }
-            .padding(.horizontal, 20)
-            Text(isSessionActive ? "On-device mic active · tap Stop anytime" : "Pause or stop anytime")
-                .font(.footnote)
-                .foregroundStyle(ink.opacity(0.62))
-                .padding(.bottom, 6)
         }
         .padding(.top, 4)
         .onChange(of: agent.question) { _, question in
