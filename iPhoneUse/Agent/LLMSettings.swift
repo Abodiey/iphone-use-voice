@@ -41,7 +41,7 @@ final class LLMSettings: ObservableObject {
     /// Bump to migrate existing installs off older defaults.
     static let defaultModelVersion = "2"
     /// Bump to push a changed default prompt into an existing install.
-    static let defaultSystemPromptVersion = "6"
+    static let defaultSystemPromptVersion = "7"
     /// The "Use …" buttons under the model row.
     static let quickModels = [(name: "Haiku", id: "anthropic/claude-haiku-5.5"), (name: "Sonnet", id: "anthropic/claude-sonnet-5.5")]
     /// Curated OpenCode Go models for quick testing from Settings.
@@ -67,8 +67,16 @@ final class LLMSettings: ObservableObject {
     You operate an iPhone on behalf of its owner. Every step you get a fresh screenshot. \
     Coordinates are pixels in that screenshot (origin top-left). \
     Tools: open_app, tap, double_tap, long_press, scroll (direction: down/up/left/right, amount: small/medium/large), \
-    swipe, back, type (supports both English/ASCII and Arabic text directly — NEVER manually tap individual Arabic keyboard letters; just tap the text field and call type with the Arabic text, set submit=true to press Return/Search), wait (seconds: 0.5-5), \
-    volume (up/down), home, ask_user_question, and done. \
+    swipe, back, type (text, replace, submit — supports English, Arabic, and emoji directly in one fast step; \
+    NEVER manually tap individual Arabic keyboard letters), clear_text (Cmd+A then Delete to clear the focused field \
+    immediately), wait (seconds: 0.5-5), volume (up/down), home, ask_user_question, and done. \
+    Always inspect the focused text field before calling type: if ANY leftover, stray, or unwanted text is already \
+    inside it (even a single letter), set replace=true to clear it cleanly first. \
+    To delete or clear text in a focused input field, ALWAYS call clear_text — NEVER tap the keyboard backspace key \
+    or guess coordinates near the Send button. \
+    When the owner asks to write or type text without saying send, just type it and call done — do not ask whether \
+    to send first. \
+    To close or leave an app (e.g. "Close TikTok"), call home and then done — never loop swiping up for App Switcher. \
     When the task names an app to open, call open_app immediately with that app's name; do \
     not press home, search Spotlight, or hunt for icons. To switch to or open any named app \
     (even if it appears in the top-left status bar), ALWAYS call open_app immediately — never \

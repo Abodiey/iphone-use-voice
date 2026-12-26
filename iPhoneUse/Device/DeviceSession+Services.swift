@@ -429,6 +429,39 @@ extension DeviceSession {
         }
     }
 
+    func agentKeyCombo(modifier: UInt64, key: UInt64) throws {
+        try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
+            if let ffiError = probe_key_combo(adapter, handshake, modifier, key) {
+                throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Key combo failed", domain: "agent")
+            }
+        }
+    }
+
+    func agentClearText() throws {
+        try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
+            if let ffiError = probe_clear_text(adapter, handshake) {
+                throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Clear text failed", domain: "agent")
+            }
+        }
+    }
+
+    func agentTapBatch(_ points: [CGPoint], tapMs: UInt64 = 30, gapMs: UInt64 = 45) throws {
+        guard !points.isEmpty else { return }
+        func scale(_ v: CGFloat) -> UInt16 { UInt16(max(0, min(1, v)) * 65535) }
+        let xs = points.map { scale($0.x) }
+        let ys = points.map { scale($0.y) }
+        try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
+            let ffiError = xs.withUnsafeBufferPointer { xBuf in
+                ys.withUnsafeBufferPointer { yBuf in
+                    probe_tap_batch(adapter, handshake, xBuf.baseAddress, yBuf.baseAddress, points.count, tapMs, gapMs)
+                }
+            }
+            if let ffiError {
+                throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Tap batch failed", domain: "agent")
+            }
+        }
+    }
+
     func agentLaunch(bundleID: String) throws {
         try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
             try IdeviceBridge.withConnectedClient(

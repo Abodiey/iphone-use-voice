@@ -247,6 +247,7 @@ final class HandsFree: ObservableObject {
     private var wasRunning = false
     private var lastSteerText = ""
     private var lastSteerAt = Date.distantPast
+    private var lastPromptDispatchedAt = Date.distantPast
     /// One chat for this hands-free session; follow-up utterances continue it.
     private var voiceRunID: UUID?
     private var cancellables = Set<AnyCancellable>()
@@ -788,7 +789,8 @@ final class HandsFree: ObservableObject {
             let primaryIsShortcut = self.isKnownShortcut(finalPrimary.text)
             let altWords = self.normalized(alt.text).split(whereSeparator: { !$0.isLetter && !$0.isNumber })
             let enoughForSwitch = altWords.count >= 2 || altIsShortcut
-            if enoughForSwitch && !alt.text.isEmpty && altMatchesScript && alt.confidence >= 0.50
+            let minAltConf = forSteer ? 0.72 : 0.50
+            if enoughForSwitch && !alt.text.isEmpty && altMatchesScript && alt.confidence >= minAltConf
                 && (finalPrimary.text.isEmpty
                     || !finalPrimaryMatches
                     || alt.confidence > finalPrimary.confidence + 0.06
@@ -932,6 +934,9 @@ final class HandsFree: ObservableObject {
             if quietAfterVoice >= 0.9, quietAfterVoice < 4.0,
                Date().timeIntervalSince(lastFallbackCheckAt) > 2.5 {
                 let isSteer = PhoneAgent.shared.isRunning && PhoneAgent.shared.question == nil
+                if isSteer && Date().timeIntervalSince(lastPromptDispatchedAt) <= 1.8 {
+                    return
+                }
                 tryAlternateLanguage(primaryText: "", primaryConfidence: 0, forSteer: isSteer)
             }
             return
@@ -1077,6 +1082,7 @@ final class HandsFree: ObservableObject {
             }
         }
         submittedForCurrent = true
+        lastPromptDispatchedAt = Date()
         log("prompt: \(text) | \(laneSummary)")
         commitTurn()
         submittedForCurrent = false
@@ -1228,6 +1234,7 @@ final class HandsFree: ObservableObject {
         let key = normalized(rawText).trimmingCharacters(in: CharacterSet(charactersIn: " .,!?،؟"))
         switch key {
         case "home", "go home", "home screen", "go to home", "go to home screen",
+             "close app", "close this app", "اقفل التطبيق", "سكر التطبيق",
              "الرئيسية", "الشاشة الرئيسية", "هوم", "روح الرئيسية", "ارجع الرئيسية":
             return ("Home.", { try DeviceSession.shared.agentHome() })
         case "back", "go back", "رجوع", "ارجع", "ارجع ورا":

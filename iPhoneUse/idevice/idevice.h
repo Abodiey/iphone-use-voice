@@ -3095,6 +3095,31 @@ struct IdeviceFfiError *probe_type(struct AdapterHandle *adapter,
                                    const char *text);
 
 /**
+ * Sends a single key press with optional modifier (e.g. Cmd+V = 0xE3, 0x19; Return = 0, 0x28).
+ */
+struct IdeviceFfiError *probe_key_combo(struct AdapterHandle *adapter,
+                                        struct RsdHandshakeHandle *handshake,
+                                        uint64_t modifier_usage,
+                                        uint64_t key_usage);
+
+/**
+ * Selects all text in the focused field (Cmd+A) and deletes it (Backspace) in one HID session.
+ */
+struct IdeviceFfiError *probe_clear_text(struct AdapterHandle *adapter,
+                                         struct RsdHandshakeHandle *handshake);
+
+/**
+ * Taps a sequence of normalized (0..65535) points over a single HID session with one flush.
+ */
+struct IdeviceFfiError *probe_tap_batch(struct AdapterHandle *adapter,
+                                        struct RsdHandshakeHandle *handshake,
+                                        const uint16_t *xs,
+                                        const uint16_t *ys,
+                                        uintptr_t count,
+                                        uint64_t tap_ms,
+                                        uint64_t gap_ms);
+
+/**
  * Starts the live screen stream (stops a previous one). Frames come from `probe_stream_next`.
  * Also holds the HID gate open, so touches skip `open_gate` while it runs.
  *

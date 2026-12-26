@@ -186,7 +186,136 @@ pub unsafe extern "C" fn probe_type(
     }
 }
 
+/// Sends a single key press with optional modifier (e.g. Cmd+V = 0xE3, 0x19; Return = 0, 0x28).
+///
+/// # Safety
+/// Handles must be valid and come from this library.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn probe_key_combo(
+    adapter: *mut AdapterHandle,
+    handshake: *mut RsdHandshakeHandle,
+    modifier_usage: u64,
+    key_usage: u64,
+) -> *mut IdeviceFfiError {
+    if adapter.is_null() || handshake.is_null() {
+        return ffi_err!(IdeviceError::FfiInvalidArg);
+    }
+    let res = run_sync_local(async move {
+        let (a, h) = unsafe { (&mut (*adapter).0, &mut (*handshake).0) };
+        let gate = open_gate(a, h).await;
+        let mut hid = IndigoHidClient::connect_rsd(a, h).await?;
+        if modifier_usage != 0 {
+            hid.send_keyboard(modifier_usage, ButtonState::Down).await?;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        hid.send_keyboard(key_usage, ButtonState::Down).await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        hid.send_keyboard(key_usage, ButtonState::Up).await?;
+        if modifier_usage != 0 {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            hid.send_keyboard(modifier_usage, ButtonState::Up).await?;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        close_gate(gate).await;
+        Ok::<(), IdeviceError>(())
+    });
+    match res {
+        Ok(()) => null_mut(),
+        Err(e) => ffi_err!(e),
+    }
+}
+
+/// Selects all text in the focused field (Cmd+A) and deletes it (Backspace) in one HID session.
+///
+/// # Safety
+/// Handles must be valid and come from this library.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn probe_clear_text(
+    adapter: *mut AdapterHandle,
+    handshake: *mut RsdHandshakeHandle,
+) -> *mut IdeviceFfiError {
+    if adapter.is_null() || handshake.is_null() {
+        return ffi_err!(IdeviceError::FfiInvalidArg);
+    }
+    let res = run_sync_local(async move {
+        let (a, h) = unsafe { (&mut (*adapter).0, &mut (*handshake).0) };
+        let gate = open_gate(a, h).await;
+        let mut hid = IndigoHidClient::connect_rsd(a, h).await?;
+        hid.send_keyboard(LEFT_GUI, ButtonState::Down).await?;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        hid.send_keyboard(KEY_A, ButtonState::Down).await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        hid.send_keyboard(KEY_A, ButtonState::Up).await?;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        hid.send_keyboard(LEFT_GUI, ButtonState::Up).await?;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        hid.send_keyboard(KEY_BACKSPACE, ButtonState::Down).await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        hid.send_keyboard(KEY_BACKSPACE, ButtonState::Up).await?;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        close_gate(gate).await;
+        Ok::<(), IdeviceError>(())
+    });
+    match res {
+        Ok(()) => null_mut(),
+        Err(e) => ffi_err!(e),
+    }
+}
+
+/// Taps a sequence of normalized (0..65535) points over a single HID session with one flush.
+///
+/// # Safety
+/// Handles must be valid; `xs` and `ys` must point to at least `count` elements.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn probe_tap_batch(
+    adapter: *mut AdapterHandle,
+    handshake: *mut RsdHandshakeHandle,
+    xs: *const u16,
+    ys: *const u16,
+    count: usize,
+    tap_ms: u64,
+    gap_ms: u64,
+) -> *mut IdeviceFfiError {
+    if count == 0 {
+        return null_mut();
+    }
+    if adapter.is_null() || handshake.is_null() || xs.is_null() || ys.is_null() {
+        return ffi_err!(IdeviceError::FfiInvalidArg);
+    }
+    let points: Vec<(u16, u16)> = (0..count)
+        .map(|i| unsafe { (*xs.add(i), *ys.add(i)) })
+        .collect();
+    let hold = tap_ms.clamp(20, 200);
+    let gap = gap_ms.clamp(20, 300);
+    let res = run_sync_local(async move {
+        let (a, h) = unsafe { (&mut (*adapter).0, &mut (*handshake).0) };
+        let gate = open_gate(a, h).await;
+        let mut hid = UniversalHidServiceClient::connect_rsd(a, h).await?;
+        let ts = || Some(unsafe { libc::mach_absolute_time() });
+        let total = points.len();
+        for (idx, (x, y)) in points.into_iter().enumerate() {
+            hid.send_touchscreen(TOUCH_CONTACT, x, y, ts()).await?;
+            tokio::time::sleep(Duration::from_millis(hold)).await;
+            hid.send_touchscreen(TOUCH_RELEASE, x, y, ts()).await?;
+            hid.send_touchscreen(TOUCH_RELEASE, x, y, ts()).await?;
+            if idx + 1 < total {
+                tokio::time::sleep(Duration::from_millis(gap)).await;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        close_gate(gate).await;
+        Ok::<(), IdeviceError>(())
+    });
+    match res {
+        Ok(()) => null_mut(),
+        Err(e) => ffi_err!(e),
+    }
+}
+
 const LEFT_SHIFT: u64 = 0xE1;
+const LEFT_GUI: u64 = 0xE3;
+const KEY_A: u64 = 0x04;
+const KEY_BACKSPACE: u64 = 0x2A;
 const TOUCH_CONTACT: u8 = 0xC2;
 const TOUCH_RELEASE: u8 = 0x02;
 

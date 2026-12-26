@@ -59,6 +59,8 @@ final class PhoneAgent: ObservableObject {
 
     private static let historyLimit = 50
     nonisolated(unsafe) private static var liveScreenUnsupported = false
+    /// nil = untested, true = instant Cmd+V paste works silently from background, false = use fast tap batch.
+    nonisolated(unsafe) private static var pasteVerified: Bool? = nil
     nonisolated private static let logURL = URL.documentsDirectory.appending(path: "agent.log")
     private static let historyURL = URL.documentsDirectory.appending(path: "history.json")
     private static let conversationURL = URL.documentsDirectory.appending(path: "session.json")
@@ -375,6 +377,12 @@ final class PhoneAgent: ObservableObject {
                     case "swipe": try device.agentTouch(from: CGPoint(x: n[0], y: n[1]), to: CGPoint(x: n[2], y: n[3]))
                     case "press": try device.agentTouch(from: CGPoint(x: n[0], y: n[1]), to: CGPoint(x: n[0], y: n[1]), holdMs: 800)
                     case "type": try device.agentType(line.dropFirst().joined(separator: " "))
+                    case "clear": try device.agentClearText()
+                    case "paste":
+                        let txt = line.dropFirst().joined(separator: " ")
+                        await MainActor.run { UIPasteboard.general.string = txt }
+                        try? await Task.sleep(for: .milliseconds(40))
+                        try device.agentKeyCombo(modifier: 0xE3, key: 0x19)
                     case "home": try device.agentHome()
                     case "wait": try? await Task.sleep(for: .seconds(n[0]))
                     case "shot":
@@ -462,6 +470,8 @@ final class PhoneAgent: ObservableObject {
             let alertText: String?
             if line.hasPrefix("question: ") {
                 alertText = "Question: \(line.dropFirst(10))"
+            } else if line.hasPrefix("confirm: ") {
+                alertText = "Confirm: \(line.dropFirst(9))"
             } else if display.hasPrefix("Done: ") {
                 alertText = display
             } else {
@@ -611,8 +621,9 @@ final class PhoneAgent: ObservableObject {
                 if name == "tap" || name == "long_press" || name == "double_tap" {
                     let point = CGPoint(x: Self.num(args["x"]), y: Self.num(args["y"]))
                     if let label = await Self.riskyLabel(at: point, imageSize: image.size, screenshot: image.data) {
-                        await say("confirm: \(label)", step: step)
-                        let allowed = await askForConfirmation("Allow tapping “\(label)”?")
+                        let confirmPrompt = "Allow tapping “\(label)”?"
+                        await say("confirm: \(confirmPrompt)", step: step)
+                        let allowed = await askForConfirmation(confirmPrompt)
                         if !allowed {
                             await say("declined: \(label)")
                             return "stopped"
@@ -678,9 +689,13 @@ final class PhoneAgent: ObservableObject {
             try device.agentBack()
         case "type":
             let text = args["text"] as? String ?? ""
+            let replace = (args["replace"] as? Bool) ?? ((args["replace"] as? NSNumber)?.boolValue ?? false)
             let submit = (args["submit"] as? Bool) ?? ((args["submit"] as? NSNumber)?.boolValue ?? false)
-            let finalText = (submit && !text.hasSuffix("\n")) ? (text + "\n") : text
-            try await typeSmart(finalText, screenshot: screenshot, device: device)
+            try await typeSmart(text, replace: replace, submit: submit, screenshot: screenshot, device: device)
+        case "clear_text":
+            let t0 = Date()
+            try device.agentClearText()
+            Connection.debugLog(String(format: "clear_text: %.0f ms", Date().timeIntervalSince(t0) * 1000))
         case "wait":
             let raw = Double(num(args["seconds"]))
             let clamped = min(5.0, max(0.5, raw > 0 ? raw : 1.5))
@@ -811,13 +826,124 @@ final class PhoneAgent: ObservableObject {
         return String(out)
     }
 
-    nonisolated private static func typeSmart(_ text: String, screenshot: Data, device: DeviceSession) async throws {
-        guard containsArabicText(text) else {
-            try device.agentType(text)
+    nonisolated private static func hasNonASCII(_ text: String) -> Bool {
+        text.unicodeScalars.contains { !$0.isASCII }
+    }
+
+    nonisolated private static func findAllowPasteDismiss(in data: Data) -> (found: Bool, dismissPoint: CGPoint?) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return (false, nil) }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.recognitionLanguages = ["en-US", "ar-SA"]
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try? handler.perform([request])
+        var sawPrompt = false
+        var dismiss: CGPoint?
+        for obs in request.results ?? [] {
+            guard let text = obs.topCandidates(1).first?.string else { continue }
+            let lower = text.lowercased()
+            if lower.contains("don't allow paste") || lower.contains("dont allow paste") || text.contains("عدم السماح باللصق") || text.contains("عدم السماح") {
+                sawPrompt = true
+                let box = obs.boundingBox
+                dismiss = CGPoint(x: box.midX, y: 1.0 - box.midY)
+            } else if lower.contains("allow paste") || lower.contains("would like to paste") || text.contains("السماح باللصق") {
+                sawPrompt = true
+            }
+        }
+        return (sawPrompt, dismiss)
+    }
+
+    nonisolated private static func textAreaDiffRatio(before: Data, after: Data) -> Double {
+        func sample(_ data: Data) -> [UInt8]? {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let full = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+            let w = full.width, h = full.height
+            let rect = CGRect(x: 0, y: CGFloat(h) * 0.08, width: CGFloat(w), height: CGFloat(h) * 0.56).integral
+            guard rect.width >= 16, rect.height >= 16, let crop = full.cropping(to: rect) else { return nil }
+            let sw = 48, sh = 64
+            var pixels = [UInt8](repeating: 0, count: sw * sh * 4)
+            guard let ctx = CGContext(data: &pixels, width: sw, height: sh, bitsPerComponent: 8, bytesPerRow: sw * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.interpolationQuality = .low
+            ctx.draw(crop, in: CGRect(x: 0, y: 0, width: sw, height: sh))
+            return pixels
+        }
+        guard let p1 = sample(before), let p2 = sample(after), p1.count == p2.count else { return 0 }
+        let total = p1.count / 4
+        var changed = 0
+        for i in stride(from: 0, to: p1.count, by: 4) {
+            let delta = abs(Int(p1[i]) - Int(p2[i]))
+                + abs(Int(p1[i + 1]) - Int(p2[i + 1]))
+                + abs(Int(p1[i + 2]) - Int(p2[i + 2]))
+            if delta > 24 { changed += 1 }
+        }
+        return Double(changed) / Double(max(1, total))
+    }
+
+    nonisolated private static func tryInstantPaste(_ text: String, submit: Bool, beforeShot: Data,
+                                                    device: DeviceSession) async throws -> Bool {
+        await MainActor.run { UIPasteboard.general.string = text }
+        try await Task.sleep(for: .milliseconds(40))
+        try device.agentKeyCombo(modifier: 0xE3, key: 0x19) // Cmd+V
+        if Self.pasteVerified == nil {
+            try await Task.sleep(for: .milliseconds(250))
+            let afterShot = try device.agentScreenshot()
+            let prompt = findAllowPasteDismiss(in: afterShot)
+            if prompt.found {
+                Self.pasteVerified = false
+                if let pt = prompt.dismissPoint {
+                    try? device.agentTouch(from: pt, to: pt)
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                Connection.debugLog("paste: blocked by Allow Paste prompt -> fallback to batch")
+                return false
+            }
+            let diff = textAreaDiffRatio(before: beforeShot, after: afterShot)
+            if diff < 0.002 {
+                Self.pasteVerified = false
+                Connection.debugLog(String(format: "paste: no visual change (diff=%.4f) -> fallback to batch", diff))
+                return false
+            }
+            Self.pasteVerified = true
+            Connection.debugLog(String(format: "paste: verified instant! (diff=%.4f)", diff))
+        }
+        if submit {
+            try device.agentKeyCombo(modifier: 0, key: 0x28) // Return
+        }
+        return true
+    }
+
+    nonisolated private static func typeSmart(_ text: String, replace: Bool, submit: Bool, screenshot: Data,
+                                              device: DeviceSession) async throws {
+        let t0 = Date()
+        var beforeShot = screenshot
+        if replace {
+            try device.agentClearText()
+            try await Task.sleep(for: .milliseconds(100))
+            if Self.pasteVerified == nil, let postClear = try? device.agentScreenshot() {
+                beforeShot = postClear
+            }
+        }
+        // Try instant Cmd+V paste for non-ASCII (Arabic/emoji) or longer strings.
+        if (hasNonASCII(text) || text.count >= 10), Self.pasteVerified != false {
+            if try await tryInstantPaste(text, submit: submit, beforeShot: beforeShot, device: device) {
+                Connection.debugLog(String(format: "type: mode=paste len=%d replace=%d submit=%d %.0f ms",
+                                           text.count, replace ? 1 : 0, submit ? 1 : 0, Date().timeIntervalSince(t0) * 1000))
+                return
+            }
+        }
+        let finalText = (submit && !text.hasSuffix("\n")) ? (text + "\n") : text
+        guard containsArabicText(finalText) else {
+            try device.agentType(finalText)
+            Connection.debugLog(String(format: "type: mode=hid_ascii len=%d replace=%d submit=%d %.0f ms",
+                                       finalText.count, replace ? 1 : 0, submit ? 1 : 0, Date().timeIntervalSince(t0) * 1000))
             return
         }
-        let normalized = normalizeForArabicKeyboard(text)
-        var currentShot = screenshot
+        let normalized = normalizeForArabicKeyboard(finalText)
+        var currentShot = beforeShot
         var kind = detectKeyboard(in: currentShot)
         if kind != .arabic, let fresh = try? device.agentScreenshot() {
             currentShot = fresh
@@ -829,7 +955,7 @@ final class PhoneAgent: ObservableObject {
         if kind == .unknown {
             try Task.checkCancellation()
             try device.agentTouch(from: globe, to: globe)
-            try await Task.sleep(for: .milliseconds(500))
+            try await Task.sleep(for: .milliseconds(450))
             if let fresh = try? device.agentScreenshot() {
                 currentShot = fresh
                 kind = detectKeyboard(in: currentShot)
@@ -838,7 +964,7 @@ final class PhoneAgent: ObservableObject {
         for _ in 0..<3 where kind == .english {
             try Task.checkCancellation()
             try device.agentTouch(from: globe, to: globe)
-            try await Task.sleep(for: .milliseconds(500))
+            try await Task.sleep(for: .milliseconds(450))
             if let fresh = try? device.agentScreenshot() {
                 currentShot = fresh
                 kind = detectKeyboard(in: currentShot)
@@ -846,27 +972,41 @@ final class PhoneAgent: ObservableObject {
                 break
             }
         }
+        let spacePt = CGPoint(x: 0.4402, y: 0.8885)
+        let retPt = CGPoint(x: 0.8702, y: 0.8885)
+        var points: [CGPoint] = []
         var asciiBuf = ""
-        for ch in normalized {
+        func flushPoints() throws {
+            guard !points.isEmpty else { return }
             try Task.checkCancellation()
+            try device.agentTapBatch(points, tapMs: 30, gapMs: 45)
+            points.removeAll(keepingCapacity: true)
+        }
+        func flushASCII() throws {
+            guard !asciiBuf.isEmpty else { return }
+            try Task.checkCancellation()
+            try device.agentType(asciiBuf)
+            asciiBuf = ""
+        }
+        for ch in normalized {
             if ch == " " {
-                if !asciiBuf.isEmpty { try device.agentType(asciiBuf); asciiBuf = "" }
-                let spacePt = CGPoint(x: 0.4402, y: 0.8885)
-                try device.agentTouch(from: spacePt, to: spacePt)
+                try flushASCII()
+                points.append(spacePt)
             } else if ch == "\n" {
-                if !asciiBuf.isEmpty { try device.agentType(asciiBuf); asciiBuf = "" }
-                let retPt = CGPoint(x: 0.8702, y: 0.8885)
-                try device.agentTouch(from: retPt, to: retPt)
+                try flushASCII()
+                points.append(retPt)
             } else if let pt = arabicKeyMap[ch] {
-                if !asciiBuf.isEmpty { try device.agentType(asciiBuf); asciiBuf = "" }
-                try device.agentTouch(from: pt, to: pt)
+                try flushASCII()
+                points.append(pt)
             } else if ch.isASCII {
+                try flushPoints()
                 asciiBuf.append(ch)
             }
         }
-        if !asciiBuf.isEmpty {
-            try device.agentType(asciiBuf)
-        }
+        try flushASCII()
+        try flushPoints()
+        Connection.debugLog(String(format: "type: mode=batch_ar len=%d replace=%d submit=%d %.0f ms",
+                                   finalText.count, replace ? 1 : 0, submit ? 1 : 0, Date().timeIntervalSince(t0) * 1000))
     }
 
     nonisolated private static func num(_ value: Any?) -> CGFloat {
@@ -933,7 +1073,9 @@ final class PhoneAgent: ObservableObject {
             guard clean.count <= 32 else { return nil }
             let folded = clean.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
             let lower = folded.lowercased()
-            guard !lower.contains("do not"), !lower.contains("don't"), !lower.contains("never") else { return nil }
+            guard !lower.contains("do not"), !lower.contains("don't"), !lower.contains("never"),
+                  !lower.contains("undo send"), !lower.contains("unsend"),
+                  !lower.contains("تراجع عن الإرسال"), !lower.contains("تراجع عن الارسال") else { return nil }
             let tokens = lower.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
             guard tokens.count <= 5 else { return nil }
             let hit = riskyWords.contains { word in
@@ -946,7 +1088,7 @@ final class PhoneAgent: ObservableObject {
         return nil
     }
 
-    private static let denyWords = ["no", "nope", "cancel", "stop", "don't", "dont", "never", "لا", "الغاء", "إلغاء", "توقف", "كلا"]
+    private static let denyWords = ["no", "nope", "cancel", "stop", "don't", "dont", "never", "go home", "home", "لا", "الغاء", "إلغاء", "توقف", "كلا", "الرئيسية"]
     private static let allowWords = ["yes", "yeah", "yep", "ok", "okay", "sure", "allow", "confirm", "do it", "go ahead", "نعم", "ايوه", "أيوه", "أكيد", "اكيد", "موافق"]
 
     /// Asks the owner (voice via HandsFree, or the answer field if the app is open)
