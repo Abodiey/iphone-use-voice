@@ -21,9 +21,14 @@ struct AgentView: View {
     @State private var menuOpen = false
     @State private var drag: CGFloat = 0
     @State private var showSettings = false
+    @State private var showComposerOnHome = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var ink: Color { Color(red: 0.09, green: 0.16, blue: 0.26) }
     private var actionBlue: Color { Color(red: 0.14, green: 0.35, blue: 0.88) }
+    private var skyTop: Color { Color(red: 0.88, green: 0.94, blue: 1.0) }
+    private var skyBottom: Color { Color(red: 0.98, green: 0.99, blue: 1.0) }
+    private var isSessionActive: Bool { handsFree.isOn || agent.isRunning }
 
     var body: some View {
         GeometryReader { geo in
@@ -88,8 +93,7 @@ struct AgentView: View {
     @ViewBuilder
     private var chatBackground: some View {
         ZStack {
-            LinearGradient(colors: [Color(red: 0.975, green: 0.985, blue: 1.0), .white],
-                           startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [skyTop, skyBottom], startPoint: .top, endPoint: .bottom)
             if handsFree.isOn {
                 LiveVoiceEdge(meter: handsFree.meter)
                     .ignoresSafeArea()
@@ -148,26 +152,10 @@ struct AgentView: View {
                 .animation(.snappy, value: connection.step)
             }
             .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 8) {
-                    if !showsHome && (handsFree.isOn || handsFree.error != nil) {
-                        HandsFreeBar(handsFree: handsFree, agent: agent)
-                    }
-                    if let error = voice.error {
-                        Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal, 20)
-                    }
-                    if agent.isRunning {
-                        Button { agent.stop() } label: {
-                            Label("Stop Session", systemImage: "stop.fill")
-                                .font(.title3.bold())
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                        }
-                        .buttonStyle(.haptic(.borderedProminent))
-                        .buttonBorderShape(.capsule)
-                        .tint(.red)
-                        .padding(.horizontal, 12)
-                    }
-                    composer
+                if showsHome {
+                    homeBottomDock
+                } else {
+                    activeChatDock
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -175,45 +163,207 @@ struct AgentView: View {
         }
     }
 
-    /// Clean, Skydive-style top bar: one history button, the title in the middle, and
-    /// only the controls that matter on the right.
+    private var homeBottomDock: some View {
+        VStack(spacing: 10) {
+            if showComposerOnHome {
+                composer
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            HStack(spacing: 10) {
+                Button {
+                    composerFocused = false
+                    toggleSession()
+                } label: {
+                    HStack(spacing: 10) {
+                        if isSessionActive {
+                            Image(systemName: "stop.fill").font(.headline)
+                        } else if isConnected {
+                            Image(systemName: "waveform").font(.title3.weight(.semibold))
+                        }
+                        Text(isSessionActive ? "Stop session" : (isConnected ? "Start session" : "Connecting…"))
+                            .font(.headline)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 20)
+                    .frame(maxWidth: .infinity, minHeight: 58)
+                    .background {
+                        Capsule()
+                            .fill(LinearGradient(
+                                colors: isSessionActive
+                                    ? [Color(red: 0.85, green: 0.17, blue: 0.23), Color(red: 0.72, green: 0.08, blue: 0.17)]
+                                    : [Color(red: 0.07, green: 0.42, blue: 0.92), actionBlue, Color(red: 0.18, green: 0.23, blue: 0.78)],
+                                startPoint: .topLeading, endPoint: .bottomTrailing
+                            ))
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.24), lineWidth: 1))
+                            .shadow(color: (isSessionActive ? Color.red : actionBlue).opacity(0.22), radius: 14, y: 7)
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isSessionActive)
+
+                Button {
+                    withAnimation(.snappy) {
+                        showComposerOnHome.toggle()
+                        composerFocused = showComposerOnHome
+                    }
+                } label: {
+                    Image(systemName: showComposerOnHome ? "xmark" : "keyboard")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(ink)
+                        .frame(width: 58, height: 58)
+                        .background(.white.opacity(0.88), in: Circle())
+                        .overlay(Circle().strokeBorder(ink.opacity(0.08), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.06), radius: 8, y: 4)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showComposerOnHome ? "Hide keyboard" : "Type a message")
+            }
+            .padding(.horizontal, 20)
+            Text(isSessionActive ? "On-device mic active · tap Stop anytime" : "Pause or stop anytime")
+                .font(.footnote)
+                .foregroundStyle(ink.opacity(0.62))
+                .padding(.bottom, 6)
+        }
+        .padding(.top, 4)
+        .onChange(of: agent.question) { _, question in
+            if question != nil && !handsFree.isOn {
+                openRun = nil; setMenu(false); showComposerOnHome = true; composerFocused = true
+            }
+        }
+    }
+
+    private var activeChatDock: some View {
+        VStack(spacing: 8) {
+            if let error = voice.error {
+                Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal, 20)
+            }
+            if isSessionActive || handsFree.error != nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        LiveVoiceOrb(meter: handsFree.meter, live: handsFree.isOn)
+                            .frame(width: 32, height: 32)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(activeDockStatus)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(handsFree.error != nil ? .red : ink)
+                            if handsFree.isOn && !handsFree.transcript.isEmpty {
+                                Text(handsFree.transcript)
+                                    .font(.caption2)
+                                    .foregroundStyle(ink.opacity(0.75))
+                                    .lineLimit(2)
+                            } else if handsFree.isOn && !handsFree.caption.isEmpty {
+                                Text(handsFree.caption)
+                                    .font(.caption2)
+                                    .foregroundStyle(ink.opacity(0.60))
+                                    .lineLimit(2)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                        if handsFree.isOn {
+                            Button { handsFree.cycleLocale() } label: {
+                                Text(handsFree.localeBadge)
+                                    .font(.caption2.weight(.semibold).monospaced())
+                                    .foregroundStyle(ink)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(Color(red: 0.90, green: 0.94, blue: 1.0), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Voice language \(handsFree.localeBadge)")
+                        }
+                        Button {
+                            composerFocused = false
+                            toggleSession()
+                        } label: {
+                            Label("Stop", systemImage: "stop.fill")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(
+                                    Capsule().fill(LinearGradient(
+                                        colors: [Color(red: 0.85, green: 0.17, blue: 0.23), Color(red: 0.72, green: 0.08, blue: 0.17)],
+                                        startPoint: .topLeading, endPoint: .bottomTrailing
+                                    ))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Stop session")
+                    }
+                    composerRow
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 6)
+                        .padding(.leading, 6)
+                        .background(Color(red: 0.95, green: 0.97, blue: 1.0), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .onTapGesture { composerFocused = true }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(.white.opacity(0.92), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(ink.opacity(0.08), lineWidth: 1))
+                .shadow(color: .black.opacity(0.06), radius: 12, y: 4)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
+            } else {
+                composer
+            }
+        }
+        .onChange(of: agent.question) { _, question in
+            if question != nil {
+                openRun = nil; setMenu(false)
+                if !handsFree.isOn { composerFocused = true }
+            }
+        }
+    }
+
+    private var activeDockStatus: String {
+        if let error = handsFree.error { return error }
+        if agent.isRunning && agent.question != nil { return "Needs help" }
+        if agent.isRunning { return "Working…" }
+        if handsFree.isSpeaking { return "Speaking" }
+        return "Listening"
+    }
+
+    private func toggleSession() {
+        if agent.isRunning { agent.stop() }
+        if handsFree.isOn {
+            handsFree.stop()
+        } else if !agent.isRunning {
+            Task { await handsFree.start() }
+        }
+    }
+
+    /// Clean Skydive top bar: icon-only history button, centered badge + title,
+    /// compose (when in chat) and settings gear on the right.
     private var header: some View {
         HStack(spacing: 0) {
             Button { setMenu(true) } label: {
-                Label("History", systemImage: "clock.arrow.circlepath")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(height: 44)
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.title3)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("History")
             Spacer()
             HStack(spacing: 0) {
-                if handsFree.isOn && !showsHome {
-                    Button { Task { await handsFree.toggle() } } label: {
-                        Image(systemName: "phone.down.fill")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(.red)
-                            .frame(width: 34, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Hang Up")
-                }
                 if !showsHome {
                     Button { select(nil) } label: {
                         Image(systemName: "square.and.pencil")
-                            .font(.body.weight(.medium))
-                            .frame(width: 34, height: 44)
+                            .font(.title3)
+                            .frame(width: 40, height: 44)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("New Chat")
                 }
                 Button { showSettings = true } label: {
                     Image(systemName: "gearshape")
-                        .font(.body.weight(.medium))
+                        .font(.title3)
                         .overlay(alignment: .topTrailing) {
                             if needsSetup { BadgeDot().offset(x: 2, y: -2) }
                         }
-                        .frame(width: 34, height: 44)
+                        .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel(needsSetup ? "Settings, setup needed" : "Settings")
@@ -221,21 +371,30 @@ struct AgentView: View {
         }
         .foregroundStyle(ink)
         .overlay {
-            HStack(spacing: 7) {
-                Image(systemName: "waveform.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(actionBlue)
+            HStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .fill(LinearGradient(
+                            colors: [Color(red: 0.07, green: 0.48, blue: 0.96), actionBlue],
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        ))
+                        .frame(width: 26, height: 26)
+                        .shadow(color: actionBlue.opacity(0.28), radius: 5, y: 2)
+                    Image(systemName: "waveform")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                }
                 Text("iPhone Use")
-                    .font(.title3.weight(.bold))
+                    .font(.title2.bold())
                     .foregroundStyle(ink)
             }
             .allowsHitTesting(false)
         }
-        .padding(.horizontal, 8)
-        .padding(.top, 2)
+        .padding(.horizontal, 10)
+        .padding(.top, 4)
     }
 
-    /// Idle home: one glass orb, a clear status, a single Talk button and the composer.
+    /// Skydive-clean home: breathing glass orb, crisp status, frosted language pill when live.
     private var home: some View {
         GeometryReader { geo in
             ScrollView {
@@ -244,79 +403,78 @@ struct AgentView: View {
                         composerFocused = false
                         Task { await handsFree.toggle() }
                     } label: {
-                        AgentGlassBloom(size: 176, listening: handsFree.isOn && !agent.isRunning, visible: true)
-                            .scaleEffect(handsFree.isOn && !agent.isRunning ? 1.05 : 1)
-                            .animation(.spring(duration: 0.45, bounce: 0.19), value: handsFree.isOn)
+                        AgentGlassBloom(size: 176,
+                                        listening: handsFree.isOn && !agent.isRunning,
+                                        visible: !showSettings && !menuOpen)
+                            .scaleEffect(reduceMotion ? 1 : (handsFree.isOn && !agent.isRunning ? 1.055 : (agent.isRunning ? 0.96 : 1)))
+                            .animation(reduceMotion ? nil : .spring(duration: 0.45, bounce: 0.19), value: handsFree.isOn)
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: agent.isRunning)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(handsFree.isOn ? "Stop session" : "Talk")
-                    .accessibilityHint(handsFree.isOn ? "Stop listening" : "Start listening")
+                    .accessibilityLabel(handsFree.isOn ? "Stop session" : "Start session")
                     .sensoryFeedback(.impact(weight: .medium), trigger: handsFree.isOn)
+
                     Text(homeTitle)
                         .font(.system(size: 30, weight: .bold))
                         .tracking(-0.9)
                         .foregroundStyle(ink)
-                        .padding(.top, 18)
+                        .padding(.top, 26)
                         .contentTransition(.opacity)
-                        .animation(.easeInOut(duration: 0.2), value: homeTitle)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: homeTitle)
+
                     Text(homeSubtitle)
                         .font(.body)
                         .lineSpacing(3)
-                        .foregroundStyle(ink.opacity(0.68))
+                        .foregroundStyle(ink.opacity(0.73))
                         .multilineTextAlignment(.center)
-                        .frame(maxWidth: 330)
+                        .frame(maxWidth: 320)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 10)
                         .contentTransition(.opacity)
-                        .animation(.easeInOut(duration: 0.2), value: homeSubtitle)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: homeSubtitle)
+
                     if handsFree.isOn && !handsFree.transcript.isEmpty {
                         Text(handsFree.transcript)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .font(.subheadline)
+                            .foregroundStyle(ink.opacity(0.85))
                             .multilineTextAlignment(.center)
                             .lineLimit(3)
-                            .padding(.top, 8)
+                            .padding(.top, 10)
                             .padding(.horizontal, 24)
                     }
-                    if let error = handsFree.error {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .multilineTextAlignment(.center)
-                            .padding(.top, 12)
-                            .padding(.horizontal, 24)
-                    } else {
-                        Label(handsFree.isOn ? "Tap the orb to stop" : "Tap the orb to talk",
-                              systemImage: handsFree.isOn ? "stop.circle.fill" : "waveform.circle.fill")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(handsFree.isOn ? Color.red : actionBlue)
-                            .padding(.top, 18)
-                    }
-                    if !handsFree.isOn {
-                        Text("Voice stays on this iPhone. Type below if you'd rather not talk.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.top, 8)
-                            .padding(.horizontal, 24)
+
+                    if handsFree.isOn {
+                        Button { handsFree.cycleLocale() } label: {
+                            Label(handsFree.localeBadge, systemImage: "globe")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(ink)
+                                .padding(.horizontal, 20)
+                                .frame(minHeight: 42)
+                                .background(.white.opacity(0.86), in: Capsule())
+                                .overlay(Capsule().strokeBorder(ink.opacity(0.08), lineWidth: 1))
+                                .shadow(color: .black.opacity(0.06), radius: 8, y: 3)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 20)
+                        .accessibilityLabel("Voice language \(handsFree.localeBadge)")
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .center)
-                .padding(.horizontal, 22)
+                .padding(.horizontal, 24)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .scrollDisabled(!composerFocused)
+            .scrollDisabled(!composerFocused && !showComposerOnHome)
             .scrollIndicators(.hidden)
         }
     }
 
     private var homeTitle: String {
         if handsFree.isOn {
-            if agent.isRunning { return agent.question != nil ? "Needs your answer" : "Working" }
+            if agent.isRunning { return agent.question != nil ? "Needs help" : "Working" }
             return "Listening"
         }
-        if case .ready = connection.step { return "Talk to your iPhone" }
+        if case .ready = connection.step { return "Ready to dive?" }
         if case .failed = connection.step { return "Connect your iPhone" }
         return "Connecting…"
     }
@@ -330,7 +488,7 @@ struct AgentView: View {
         if case .failed = connection.step {
             return "Open Settings to reconnect, or make sure the iPhone Use WireGuard tunnel is on."
         }
-        return "Use your voice to navigate apps, right from this iPhone."
+        return "Use your voice to navigate apps."
     }
 
     /// Red dot on the gear: something in the Settings checklist stops the agent from running.
@@ -431,9 +589,6 @@ struct AgentView: View {
         composerBody
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
-            .onChange(of: agent.question) { _, question in
-                if question != nil { openRun = nil; setMenu(false); composerFocused = true }
-            }
     }
 
     // Every run starts fresh for the model, so sending always opens the live chat.
@@ -443,6 +598,7 @@ struct AgentView: View {
         guard canSend else { return }
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         openRun = nil
+        showComposerOnHome = false
         if agent.isRunning {
             if agent.question != nil { agent.answer(text) } else { agent.steer(text) }
         } else {

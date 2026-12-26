@@ -636,9 +636,9 @@ final class PhoneAgent: ObservableObject {
                 let isLast = (idx == calls.count - 1)
                 let delayMs: Int
                 if isLast {
-                    delayMs = name == "open_app" ? 850 : (name == "wait" ? 50 : 250)
+                    delayMs = name == "open_app" ? 1200 : (name == "wait" ? 50 : 250)
                 } else {
-                    delayMs = name == "open_app" ? 850 : (name == "tap" ? 450 : 250)
+                    delayMs = name == "open_app" ? 1200 : (name == "tap" ? 450 : 250)
                 }
                 try? await Task.sleep(for: .milliseconds(delayMs))
             }

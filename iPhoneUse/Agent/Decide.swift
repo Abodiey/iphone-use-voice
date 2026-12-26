@@ -88,10 +88,29 @@ enum Decide {
         "snapchat": "com.toyopagroup.picaboo", "سناب": "com.toyopagroup.picaboo", "سناب شات": "com.toyopagroup.picaboo",
         "tiktok": "com.zhiliaoapp.musically", "تيك توك": "com.zhiliaoapp.musically", "تيكتوك": "com.zhiliaoapp.musically",
         "chrome": "com.google.chrome.ios", "كروم": "com.google.chrome.ios",
+        "camera": "com.apple.camera", "الكاميرا": "com.apple.camera", "كاميرا": "com.apple.camera",
+        "photos": "com.apple.mobileslideshow", "الصور": "com.apple.mobileslideshow", "صور": "com.apple.mobileslideshow",
+        "mail": "com.apple.mobilemail", "البريد": "com.apple.mobilemail",
+        "shortcuts": "com.apple.shortcuts", "الاختصارات": "com.apple.shortcuts",
+        "wallet": "com.apple.Passbook", "المحفظة": "com.apple.Passbook", "محفظة": "com.apple.Passbook",
+        "calendar": "com.apple.mobilecal", "التقويم": "com.apple.mobilecal",
+        "contacts": "com.apple.MobileAddressBook", "جهات الاتصال": "com.apple.MobileAddressBook",
+        "files": "com.apple.DocumentsApp", "الملفات": "com.apple.DocumentsApp",
+        "weather": "com.apple.weather", "الطقس": "com.apple.weather",
+        "reminders": "com.apple.reminders", "التذكيرات": "com.apple.reminders",
+        "app store": "com.apple.AppStore", "اب ستور": "com.apple.AppStore", "متجر التطبيقات": "com.apple.AppStore",
     ]
 
-    private static func isHelperBundle(_ id: String) -> Bool {
-        let helpers = ["Trampoline", "ViewService", "Angel", "ProxService", "Extension", "Widget", "UIService"]
+    static func isHelperBundle(_ id: String) -> Bool {
+        if id.hasSuffix(".compose") || id.hasSuffix(".runtime") || id.hasSuffix("UI") {
+            return true
+        }
+        let helpers = [
+            "Trampoline", "ViewService", "CompositionService", "UIService",
+            "UISceneService", "SharingService", "ControlService", "Angel",
+            "ProxService", "Extension", "Widget", "CarPlay", "CarCamera",
+            "Clarity", "Stub",
+        ]
         return helpers.contains { id.contains($0) }
     }
 
@@ -183,7 +202,7 @@ enum Decide {
     static func complete(messages: [[String: Any]], config: LLMConfig) async throws -> (reply: [String: Any], tier: String) {
         var request = URLRequest(url: config.chatURL)
         request.httpMethod = "POST"
-        request.timeoutInterval = 90
+        request.timeoutInterval = 22
         if !config.apiKey.isEmpty { request.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization") }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("iPhoneUseVoice/0.3 (iOS; phone-agent)", forHTTPHeaderField: "User-Agent")

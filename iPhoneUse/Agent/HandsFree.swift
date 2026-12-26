@@ -344,6 +344,14 @@ final class HandsFree: ObservableObject {
         if isOn { stop() } else { await start() }
     }
 
+    var localeBadge: String {
+        switch locale {
+        case "auto": return activeLocale == "ar-SA" ? "AUTO · ع" : "AUTO · EN"
+        case "ar-SA": return "ع"
+        default: return "EN"
+        }
+    }
+
     func cycleLocale() {
         switch locale {
         case "auto": locale = "en-US"
@@ -1306,15 +1314,15 @@ final class HandsFree: ObservableObject {
         if let apps = try? DeviceSession.shared.getAllApps(), !apps.isEmpty {
             appIndex = [:]
             indexBuilt = true
-            for (bundle, name) in apps {
+            for (bundle, name) in apps where !Decide.isHelperBundle(bundle) {
                 let key = normalized(name)
-                if !key.isEmpty { appIndex[key] = bundle }
+                if !key.isEmpty && appIndex[key] == nil { appIndex[key] = bundle }
                 appIndex[normalized(bundle)] = bundle
             }
             for entry in Self.builtinApps {
                 for name in entry.names {
                     let key = normalized(name)
-                    if appIndex[key] == nil { appIndex[key] = entry.bundle }
+                    appIndex[key] = entry.bundle
                 }
             }
         } else {
@@ -1325,14 +1333,15 @@ final class HandsFree: ObservableObject {
     private func buildIndexIfNeeded() {
         guard !indexBuilt else { return }
         indexBuilt = true
+        if Connection.shared.isReady, let apps = try? DeviceSession.shared.getAllApps() {
+            for (bundle, name) in apps where !Decide.isHelperBundle(bundle) {
+                let key = normalized(name)
+                if !key.isEmpty && appIndex[key] == nil { appIndex[key] = bundle }
+            }
+        }
         for entry in Self.builtinApps {
             for name in entry.names {
                 appIndex[normalized(name)] = entry.bundle
-            }
-        }
-        if Connection.shared.isReady, let apps = try? DeviceSession.shared.getAllApps() {
-            for (bundle, name) in apps {
-                appIndex[normalized(name)] = bundle
             }
         }
     }
@@ -1362,53 +1371,49 @@ struct HandsFreeBar: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 LiveVoiceOrb(meter: handsFree.meter, live: handsFree.isOn)
-                    .frame(width: 42, height: 42)
-                Text(status).font(.caption).foregroundStyle(.secondary)
+                    .frame(width: 34, height: 34)
+                Text(status).font(.caption.weight(.medium)).foregroundStyle(Color(red: 0.09, green: 0.16, blue: 0.26).opacity(0.75))
                 Spacer()
                 Button {
                     handsFree.cycleLocale()
                 } label: {
-                    Text(localeBadge)
-                        .font(.caption2.monospaced())
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(.quaternary, in: Capsule())
+                    Text(handsFree.localeBadge)
+                        .font(.caption2.weight(.semibold).monospaced())
+                        .foregroundStyle(Color(red: 0.09, green: 0.16, blue: 0.26))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color(red: 0.90, green: 0.94, blue: 1.0), in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Voice language \(localeBadge)")
+                .accessibilityLabel("Voice language \(handsFree.localeBadge)")
             }
             if !handsFree.transcript.isEmpty {
                 Text(handsFree.transcript)
                     .font(.footnote)
+                    .foregroundStyle(Color(red: 0.09, green: 0.16, blue: 0.26))
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .lineLimit(3)
+                    .lineLimit(2)
             }
             if !handsFree.caption.isEmpty {
                 Text(handsFree.caption)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .lineLimit(3)
+                    .lineLimit(2)
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(.white.opacity(0.92), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color(red: 0.09, green: 0.16, blue: 0.26).opacity(0.08), lineWidth: 1))
+        .shadow(color: .black.opacity(0.05), radius: 8, y: 3)
         .padding(.horizontal, 12)
-    }
-
-    private var localeBadge: String {
-        switch handsFree.locale {
-        case "auto": return handsFree.activeLocale == "ar-SA" ? "AUTO · ع" : "AUTO · EN"
-        case "ar-SA": return "ع"
-        default: return "EN"
-        }
     }
 
     private var status: String {
         if let error = handsFree.error { return error }
-        if agent.isRunning && agent.question != nil { return "Waiting for your answer…" }
-        if agent.isRunning { return "Working…" }
+        if agent.isRunning && agent.question != nil { return "Needs help" }
+        if agent.isRunning { return "Working" }
         if handsFree.isSpeaking { return "Speaking" }
         return "Listening"
     }
