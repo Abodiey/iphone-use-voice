@@ -745,7 +745,7 @@ final class HandsFree: ObservableObject {
             if !primaryText.isEmpty && primaryConfidence < 0.01 {
                 let verified = await self.recognizeOffline(buffers: buffers, localeID: primaryLocale)
                 let verifiedMatches = (primaryLocale == "ar-SA") ? Self.containsArabic(verified.text) : !Self.containsArabic(verified.text)
-                if !verified.text.isEmpty && verifiedMatches && verified.confidence >= 0.72 {
+                if !verified.text.isEmpty && verifiedMatches && verified.confidence >= 0.92 {
                     self.isCheckingAlternate = false
                     guard self.isOn else { return }
                     self.resetRecognition(keepPrefix: false)
@@ -768,13 +768,19 @@ final class HandsFree: ObservableObject {
             let chosenText: String
             let altMatchesScript = (otherLocale == "ar-SA") ? Self.containsArabic(alt.text) : !Self.containsArabic(alt.text)
             let finalPrimaryMatches = !finalPrimary.text.isEmpty && ((primaryLocale == "ar-SA") ? Self.containsArabic(finalPrimary.text) : !Self.containsArabic(finalPrimary.text))
-            if !alt.text.isEmpty && altMatchesScript && alt.confidence >= 0.52
-                && (finalPrimary.text.isEmpty || !finalPrimaryMatches || alt.confidence > finalPrimary.confidence + 0.12) {
+            let altIsShortcut = self.isKnownShortcut(alt.text)
+            let primaryIsShortcut = self.isKnownShortcut(finalPrimary.text)
+            if !alt.text.isEmpty && altMatchesScript && alt.confidence >= 0.50
+                && (finalPrimary.text.isEmpty
+                    || !finalPrimaryMatches
+                    || alt.confidence > finalPrimary.confidence + 0.06
+                    || (altIsShortcut && !primaryIsShortcut && alt.confidence >= 0.65)) {
                 self.activeLocale = otherLocale
                 chosenText = alt.text
                 self.log("auto-switched \(primaryLocale) -> \(otherLocale) (alt \(String(format: "%.2f", alt.confidence)) \"\(alt.text.prefix(60))\" vs primary \(String(format: "%.2f", finalPrimary.confidence)) \"\(finalPrimary.text.prefix(60))\")")
             } else {
                 _ = primaryMatchesScript
+                self.log("auto-check kept \(primaryLocale) (primary \(String(format: "%.2f", finalPrimary.confidence)) \"\(finalPrimary.text.prefix(50))\" vs alt \(String(format: "%.2f", alt.confidence)) \"\(alt.text.prefix(50))\")")
                 chosenText = finalPrimary.text.isEmpty ? primaryText : finalPrimary.text
             }
 
@@ -996,15 +1002,28 @@ final class HandsFree: ObservableObject {
             submittedForCurrent = true
             log("early open only: \(text) | \(laneSummary)")
             caption = "Opened \(earlyAppName ?? appName)."
-            commitTurn()
+            resetRecognition(keepPrefix: false)
+            return
+        }
+        if let open = matchPureOpenCommand(text) {
+            submittedForCurrent = true
+            log("direct open: \(open.name) -> \(open.bundle) (\(text)) | \(laneSummary)")
+            caption = "Opened \(open.name)."
+            resetRecognition(keepPrefix: false)
+            Task {
+                if !Connection.shared.isReady {
+                    await Connection.shared.connect()
+                }
+                try? DeviceSession.shared.agentLaunch(bundleID: open.bundle)
+                AudioServicesPlaySystemSound(1519)
+            }
             return
         }
         if let cmd = matchDirectVoiceCommand(text) {
             submittedForCurrent = true
             log("direct: \(cmd.label) (\(text)) | \(laneSummary)")
             caption = cmd.label
-            commitTurn()
-            submittedForCurrent = false
+            resetRecognition(keepPrefix: false)
             Task {
                 if !Connection.shared.isReady {
                     await Connection.shared.connect()
@@ -1024,8 +1043,7 @@ final class HandsFree: ObservableObject {
                 submittedForCurrent = true
                 log("single app open: \(text) | \(laneSummary)")
                 caption = "Opened \(text)."
-                commitTurn()
-                submittedForCurrent = false
+                resetRecognition(keepPrefix: false)
                 Task { try? DeviceSession.shared.agentLaunch(bundleID: bundle) }
                 return
             } else if !["hello", "hi", "hey", "thanks", "thank", "yes", "no", "مرحبا", "أهلا", "اهلا", "شكرا", "نعم", "لا"].contains(word) {
@@ -1153,6 +1171,25 @@ final class HandsFree: ObservableObject {
     }
 
     // MARK: Early app opening
+
+    private func isKnownShortcut(_ text: String) -> Bool {
+        matchDirectVoiceCommand(text) != nil || matchPureOpenCommand(text) != nil
+    }
+
+    private func matchPureOpenCommand(_ rawText: String) -> (name: String, bundle: String)? {
+        let lower = normalized(rawText)
+        let prefixes = ["open ", "launch ", "start ", "افتح ", "فتح ", "شغل ", "شغّل "]
+        guard let prefix = prefixes.first(where: { lower.hasPrefix($0) }) else { return nil }
+        var remainder = String(lower.dropFirst(prefix.count))
+        for filler in ["the ", "app ", "تطبيق ", "برنامج "] where remainder.hasPrefix(filler) {
+            remainder.removeFirst(filler.count)
+        }
+        remainder = remainder.trimmingCharacters(in: CharacterSet(charactersIn: " .,!?،؟"))
+        guard !remainder.isEmpty else { return nil }
+        buildIndexIfNeeded()
+        guard let bundle = appIndex[remainder] else { return nil }
+        return (remainder, bundle)
+    }
 
     private func matchDirectVoiceCommand(_ rawText: String) -> (label: String, action: @Sendable () throws -> Void)? {
         let key = normalized(rawText).trimmingCharacters(in: CharacterSet(charactersIn: " .,!?،؟"))
