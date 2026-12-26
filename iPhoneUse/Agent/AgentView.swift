@@ -351,7 +351,10 @@ struct AgentView: View {
 
     /// Shows a past run, or for nil the live chat (cleared when nothing is running).
     private func select(_ id: RunRecord.ID?) {
-        if id == nil, openRun == nil, !agent.isRunning { agent.entries = [] }
+        if id == nil, !agent.isRunning {
+            agent.clearConversation()
+            if openRun == nil { agent.entries = [] }
+        }
         openRun = id == agent.liveRun?.id ? nil : id // the live run shows as the live chat
         setMenu(false)
     }

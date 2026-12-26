@@ -48,13 +48,77 @@ enum Decide {
         return messages
     }
 
-    /// Bundle id for an app name as the model wrote it: exact, then prefix, then substring
-    /// (case-insensitive), or a bundle id itself. nil if nothing matches.
+    private static func cleanAppName(_ s: String) -> String {
+        let stripped = s.unicodeScalars.filter { scalar in
+            switch scalar.value {
+            case 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069, 0xFEFF:
+                return false
+            default:
+                return true
+            }
+        }
+        return String(String.UnicodeScalarView(stripped))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .replacingOccurrences(of: "ـ", with: "")
+            .replacingOccurrences(of: "أ", with: "ا")
+            .replacingOccurrences(of: "إ", with: "ا")
+            .replacingOccurrences(of: "آ", with: "ا")
+            .lowercased()
+    }
+
+    private static let canonicalAppBundles: [String: String] = [
+        "facetime": "com.apple.facetime", "فيس تايم": "com.apple.facetime", "فيستايم": "com.apple.facetime",
+        "safari": "com.apple.mobilesafari", "سفاري": "com.apple.mobilesafari",
+        "clock": "com.apple.mobiletimer", "الساعة": "com.apple.mobiletimer", "ساعة": "com.apple.mobiletimer",
+        "settings": "com.apple.Preferences", "الاعدادات": "com.apple.Preferences", "اعدادات": "com.apple.Preferences",
+        "messages": "com.apple.MobileSMS", "الرسائل": "com.apple.MobileSMS", "رسائل": "com.apple.MobileSMS",
+        "notes": "com.apple.mobilenotes", "الملاحظات": "com.apple.mobilenotes", "ملاحظات": "com.apple.mobilenotes",
+        "calculator": "com.apple.calculator", "الحاسبة": "com.apple.calculator", "الالة الحاسبة": "com.apple.calculator",
+        "whatsapp": "net.whatsapp.WhatsApp", "واتساب": "net.whatsapp.WhatsApp", "واتس اب": "net.whatsapp.WhatsApp",
+        "gemini": "com.google.gemini", "جيمناي": "com.google.gemini", "جيميني": "com.google.gemini", "جيمني": "com.google.gemini",
+        "chatgpt": "com.openai.chat", "شات جي بي تي": "com.openai.chat", "تشات جي بي تي": "com.openai.chat",
+        "gmail": "com.google.Gmail", "جيميل": "com.google.Gmail",
+        "google maps": "com.google.Maps", "خرائط جوجل": "com.google.Maps", "خرائط قوقل": "com.google.Maps", "قوقل ماب": "com.google.Maps",
+        "maps": "com.apple.Maps", "الخرائط": "com.apple.Maps", "خرائط": "com.apple.Maps",
+        "phone": "com.apple.mobilephone", "الهاتف": "com.apple.mobilephone", "هاتف": "com.apple.mobilephone",
+        "youtube": "com.google.ios.youtube", "يوتيوب": "com.google.ios.youtube",
+        "telegram": "ph.telegra.Telegraph", "تيليجرام": "ph.telegra.Telegraph", "تليجرام": "ph.telegra.Telegraph", "تلقرام": "ph.telegra.Telegraph",
+        "instagram": "com.burbn.instagram", "انستقرام": "com.burbn.instagram", "انستغرام": "com.burbn.instagram",
+        "snapchat": "com.toyopagroup.picaboo", "سناب": "com.toyopagroup.picaboo", "سناب شات": "com.toyopagroup.picaboo",
+        "tiktok": "com.zhiliaoapp.musically", "تيك توك": "com.zhiliaoapp.musically", "تيكتوك": "com.zhiliaoapp.musically",
+        "chrome": "com.google.chrome.ios", "كروم": "com.google.chrome.ios",
+    ]
+
+    private static func isHelperBundle(_ id: String) -> Bool {
+        let helpers = ["Trampoline", "ViewService", "Angel", "ProxService", "Extension", "Widget", "UIService"]
+        return helpers.contains { id.contains($0) }
+    }
+
+    /// Bundle id for an app name as the model wrote it: canonical alias, bundle id,
+    /// then exact/prefix/substring preferring real apps over helper trampolines/extensions.
     static func appBundleID(_ name: String, in apps: [String: String]) -> String? {
-        let n = name.trimmingCharacters(in: .whitespaces).lowercased()
-        if apps[name] != nil { return name }
-        for match in [{ (a: String) in a == n }, { $0.hasPrefix(n) }, { $0.contains(n) }] {
-            if let hit = apps.filter({ match($0.value.lowercased()) }).min(by: { $0.value.count < $1.value.count }) { return hit.key }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if apps[trimmed] != nil { return trimmed }
+        let n = cleanAppName(name)
+        guard !n.isEmpty else { return nil }
+        if let canonical = canonicalAppBundles[n], apps[canonical] != nil {
+            return canonical
+        }
+        let cleaned: [(id: String, name: String, helper: Bool)] = apps.map {
+            ($0.key, cleanAppName($0.value), isHelperBundle($0.key))
+        }
+        let matchers: [(String) -> Bool] = [{ $0 == n }, { $0.hasPrefix(n) }, { $0.contains(n) }]
+        for match in matchers {
+            let hits = cleaned.filter { match($0.name) }
+            if let hit = hits.min(by: { a, b in
+                if a.helper != b.helper { return !a.helper }
+                if a.name.count != b.name.count { return a.name.count < b.name.count }
+                if a.id.count != b.id.count { return a.id.count < b.id.count }
+                return a.id < b.id
+            }) {
+                return hit.id
+            }
         }
         return nil
     }
@@ -223,7 +287,7 @@ enum Decide {
             tool("swipe", "Drag from (x1,y1) to (x2,y2); swipe up to scroll down.",
                  ["x1": "start x", "y1": "start y", "x2": "end x", "y2": "end y"]),
             tool("back", "Navigate back using iOS left-edge swipe.", [:]),
-            tool("type", "Type ASCII text into the focused field. Set submit=true to press Return/Search after typing.",
+            tool("type", "Type English/ASCII or Arabic text into the focused field (Arabic is typed automatically via the on-screen Arabic keyboard). Set submit=true to press Return/Search after typing.",
                  ["text": "text to type", "submit": "Press Return/Search after typing (default false)"],
                  ["text": "string", "submit": "boolean"], required: ["text"]),
             tool("wait", "Wait for loading or animation before taking the next screenshot.",

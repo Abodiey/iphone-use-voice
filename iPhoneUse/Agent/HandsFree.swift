@@ -256,6 +256,10 @@ final class HandsFree: ObservableObject {
 
     /// Apps we can open before the model answers, in English and Arabic.
     private static let builtinApps: [(bundle: String, names: [String])] = [
+        ("com.apple.facetime", ["FaceTime", "فيس تايم", "فيستايم"]),
+        ("com.google.gemini", ["Gemini", "جيمناي", "جيميني", "جيمني"]),
+        ("com.openai.chat", ["ChatGPT", "شات جي بي تي", "تشات جي بي تي"]),
+        ("com.google.Maps", ["Google Maps", "قوقل ماب", "خرائط قوقل", "خرائط جوجل"]),
         ("com.apple.Preferences", ["Settings", "الإعدادات", "اعدادات"]),
         ("com.apple.calculator", ["Calculator", "الآلة الحاسبة", "الحاسبة", "آلة حاسبة"]),
         ("com.apple.mobilenotes", ["Notes", "الملاحظات", "ملاحظات"]),
@@ -289,6 +293,10 @@ final class HandsFree: ObservableObject {
     private static let stopWords: Set<String> = [
         "stop", "cancel", "wait", "halt", "enough",
         "توقف", "توقفي", "وقف", "اوقف", "أوقف", "الغاء", "إلغاء", "خلاص", "كفى", "كفاية",
+    ]
+
+    private static let negationWords: Set<String> = [
+        "لا", "ما", "مش", "مو", "dont", "don't", "not", "never",
     ]
 
     private init() {
@@ -770,7 +778,9 @@ final class HandsFree: ObservableObject {
             let finalPrimaryMatches = !finalPrimary.text.isEmpty && ((primaryLocale == "ar-SA") ? Self.containsArabic(finalPrimary.text) : !Self.containsArabic(finalPrimary.text))
             let altIsShortcut = self.isKnownShortcut(alt.text)
             let primaryIsShortcut = self.isKnownShortcut(finalPrimary.text)
-            if !alt.text.isEmpty && altMatchesScript && alt.confidence >= 0.50
+            let altWords = self.normalized(alt.text).split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            let enoughForSwitch = altWords.count >= 2 || altIsShortcut
+            if enoughForSwitch && !alt.text.isEmpty && altMatchesScript && alt.confidence >= 0.50
                 && (finalPrimary.text.isEmpty
                     || !finalPrimaryMatches
                     || alt.confidence > finalPrimary.confidence + 0.06
@@ -882,7 +892,7 @@ final class HandsFree: ObservableObject {
         meter.levels = (meter.levels + [snap.current]).suffix(VoiceRecorder.levelCount)
 
         if !engine.isRunning {
-            let retryInterval = sessionInterrupted ? 3.0 : 1.2
+            let retryInterval = sessionInterrupted ? 15.0 : 1.2
             if Date().timeIntervalSince(lastAudioRestart) > retryInterval {
                 restartAudio(reason: sessionInterrupted ? "interruption held" : "engine stopped")
             }
@@ -1019,6 +1029,12 @@ final class HandsFree: ObservableObject {
             }
             return
         }
+        if isStopSessionCommand(text) {
+            log("stop session voice command: \(text)")
+            caption = "Stopped."
+            stop()
+            return
+        }
         if let cmd = matchDirectVoiceCommand(text) {
             submittedForCurrent = true
             log("direct: \(cmd.label) (\(text)) | \(laneSummary)")
@@ -1046,7 +1062,7 @@ final class HandsFree: ObservableObject {
                 resetRecognition(keepPrefix: false)
                 Task { try? DeviceSession.shared.agentLaunch(bundleID: bundle) }
                 return
-            } else if !["hello", "hi", "hey", "thanks", "thank", "yes", "no", "مرحبا", "أهلا", "اهلا", "شكرا", "نعم", "لا"].contains(word) {
+            } else {
                 log("ignored short prompt: \(text)")
                 commitTurn()
                 return
@@ -1096,7 +1112,8 @@ final class HandsFree: ObservableObject {
         let words = normalized(text)
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
             .map(String.init)
-        guard !words.isEmpty else { return false }
+        guard !words.isEmpty, words.count <= 3 else { return false }
+        guard !words.contains(where: { Self.negationWords.contains($0) }) else { return false }
         let isStop = words.contains { Self.stopWords.contains($0) }
         guard isStop else { return false }
 
@@ -1172,8 +1189,16 @@ final class HandsFree: ObservableObject {
 
     // MARK: Early app opening
 
+    private func isStopSessionCommand(_ rawText: String) -> Bool {
+        let key = normalized(rawText).trimmingCharacters(in: CharacterSet(charactersIn: " .,!?،؟"))
+        return [
+            "stop session", "stop the session", "stop the station", "end session", "stop listening",
+            "وقف الجلسة", "اقفل الجلسة", "قفل المايك", "خلاص وقف", "خلاص stop the session", "خلاص stop the station",
+        ].contains(key)
+    }
+
     private func isKnownShortcut(_ text: String) -> Bool {
-        matchDirectVoiceCommand(text) != nil || matchPureOpenCommand(text) != nil
+        isStopSessionCommand(text) || matchDirectVoiceCommand(text) != nil || matchPureOpenCommand(text) != nil
     }
 
     private func matchPureOpenCommand(_ rawText: String) -> (name: String, bundle: String)? {
@@ -1233,6 +1258,9 @@ final class HandsFree: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
             .replacingOccurrences(of: "ـ", with: "")
+            .replacingOccurrences(of: "أ", with: "ا")
+            .replacingOccurrences(of: "إ", with: "ا")
+            .replacingOccurrences(of: "آ", with: "ا")
     }
 
     private func checkEarlyOpen(_ text: String) {

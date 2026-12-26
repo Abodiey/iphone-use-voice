@@ -61,17 +61,37 @@ final class PhoneAgent: ObservableObject {
     nonisolated private static let logURL = URL.documentsDirectory.appending(path: "agent.log")
     private static let historyURL = URL.documentsDirectory.appending(path: "history.json")
     private static let conversationURL = URL.documentsDirectory.appending(path: "session.json")
-    private static let conversationLimit = 12
+    private static let conversationLimit = 6
+    private static let conversationTimestampKey = "agentLastConversationAt"
+    private static let conversationTTL: TimeInterval = 180
 
     private init() {
-        history = (try? JSONDecoder().decode([RunRecord].self, from: Data(contentsOf: Self.historyURL))) ?? []
-        conversation = (try? JSONDecoder().decode([[String: String]].self, from: Data(contentsOf: Self.conversationURL))) ?? []
+        var loaded = (try? JSONDecoder().decode([RunRecord].self, from: Data(contentsOf: Self.historyURL))) ?? []
+        var fixedStuck = false
+        for i in loaded.indices where loaded[i].outcome == "running" {
+            loaded[i].outcome = "interrupted"
+            fixedStuck = true
+        }
+        history = loaded
+        if fixedStuck {
+            try? JSONEncoder().encode(history).write(to: Self.historyURL, options: .atomic)
+        }
+        let lastAt = UserDefaults.standard.double(forKey: Self.conversationTimestampKey)
+        if lastAt > 0 && Date().timeIntervalSince1970 - lastAt <= Self.conversationTTL {
+            conversation = (try? JSONDecoder().decode([[String: String]].self, from: Data(contentsOf: Self.conversationURL))) ?? []
+        } else {
+            clearConversation()
+        }
     }
 
     /// `continuing`: append to that earlier chat instead of starting one (a live voice call keeps
     /// all its tasks in one chat). The model still starts fresh each run.
     func run(prompt: String, continuing id: RunRecord.ID? = nil) {
         guard !isRunning else { return }
+        let lastAt = UserDefaults.standard.double(forKey: Self.conversationTimestampKey)
+        if lastAt == 0 || Date().timeIntervalSince1970 - lastAt > Self.conversationTTL {
+            clearConversation()
+        }
         isRunning = true
         steeringQueue.removeAll()
         Connection.debugLog("app: v\(AppVersion.display) run started")
@@ -148,6 +168,12 @@ final class PhoneAgent: ObservableObject {
         return pending
     }
 
+    func clearConversation() {
+        conversation = []
+        UserDefaults.standard.removeObject(forKey: Self.conversationTimestampKey)
+        try? FileManager.default.removeItem(at: Self.conversationURL)
+    }
+
     private func recordConversation(prompt: String, outcome: String) {
         let reply: String
         if outcome.hasPrefix("done: ") { reply = String(outcome.dropFirst(6)) }
@@ -160,6 +186,7 @@ final class PhoneAgent: ObservableObject {
         if conversation.count > Self.conversationLimit {
             conversation = Array(conversation.suffix(Self.conversationLimit))
         }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.conversationTimestampKey)
         try? JSONEncoder().encode(conversation).write(to: Self.conversationURL, options: .atomic)
     }
 
@@ -481,7 +508,6 @@ final class PhoneAgent: ObservableObject {
             if Spend.exceeded { return "error: \(Spend.reachedMessage)" }
             let steers = await MainActor.run { PhoneAgent.shared.takeSteering() }
             for steer in steers {
-                await say("steer: \(steer)", as: .user, text: steer)
                 messages.append(["role": "user", "content": "Owner steering message while you work: \(steer). Apply it from the next screenshot and adapt now; do not restart the task."])
             }
             let t0 = Date()
@@ -590,9 +616,10 @@ final class PhoneAgent: ObservableObject {
                 let result: String
                 var failed = false
                 do {
-                    try await Self.perform(name, args, imageSize: image.size, apps: apps, device: device)
+                    try await Self.perform(name, args, imageSize: image.size, screenshot: image.data, apps: apps, device: device)
                     result = "ok"
                 } catch {
+                    if Task.isCancelled || error is CancellationError { return "stopped" }
                     failed = true
                     result = "error: \(error.localizedDescription)"
                     await say(result)
@@ -619,8 +646,8 @@ final class PhoneAgent: ObservableObject {
         return "gave up after \(config.maxSteps) steps"
     }
 
-    nonisolated private static func perform(_ name: String, _ args: [String: Any], imageSize: CGSize, apps: [String: String],
-                                             device: DeviceSession) async throws {
+    nonisolated private static func perform(_ name: String, _ args: [String: Any], imageSize: CGSize, screenshot: Data,
+                                             apps: [String: String], device: DeviceSession) async throws {
         func point(_ x: String, _ y: String) -> CGPoint {
             CGPoint(x: num(args[x]) / imageSize.width, y: num(args[y]) / imageSize.height)
         }
@@ -647,7 +674,7 @@ final class PhoneAgent: ObservableObject {
             let text = args["text"] as? String ?? ""
             let submit = (args["submit"] as? Bool) ?? ((args["submit"] as? NSNumber)?.boolValue ?? false)
             let finalText = (submit && !text.hasSuffix("\n")) ? (text + "\n") : text
-            try device.agentType(finalText)
+            try await typeSmart(finalText, screenshot: screenshot, device: device)
         case "wait":
             let raw = Double(num(args["seconds"]))
             let clamped = min(5.0, max(0.5, raw > 0 ? raw : 1.5))
@@ -673,6 +700,121 @@ final class PhoneAgent: ObservableObject {
         // ponytail: 1519 is the undocumented "peek" tap; UIFeedbackGenerator is silent while
         // another app is in front, which is where the agent acts.
         AudioServicesPlaySystemSound(1519)
+    }
+
+    // MARK: - Smart ASCII + Arabic keyboard typing
+
+    nonisolated private static let arabicKeyMap: [Character: CGPoint] = {
+        var map: [Character: CGPoint] = [:]
+        let rows: [(y: CGFloat, keys: [Character])] = [
+            (0.693, ["ض", "ص", "ث", "ق", "ف", "غ", "ع", "ه", "خ", "ح", "ج"]),
+            (0.756, ["ش", "س", "ي", "ب", "ل", "ا", "ت", "ن", "م", "ك", "ة"]),
+            (0.820, ["ء", "ظ", "ط", "ذ", "د", "ز", "ر", "و", "ى"]),
+        ]
+        for row in rows {
+            for (col, ch) in row.keys.enumerated() {
+                map[ch] = CGPoint(x: 0.054 + CGFloat(col) * 0.0891, y: row.y)
+            }
+        }
+        return map
+    }()
+
+    nonisolated private static func containsArabicText(_ text: String) -> Bool {
+        text.unicodeScalars.contains {
+            (0x0600...0x06FF).contains($0.value) || (0x0750...0x077F).contains($0.value)
+                || (0x08A0...0x08FF).contains($0.value) || (0xFB50...0xFDFF).contains($0.value)
+                || (0xFE70...0xFEFF).contains($0.value)
+        }
+    }
+
+    nonisolated private static func hasArabicKeyboard(in data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let fullImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return false }
+        let h = fullImage.height
+        let w = fullImage.width
+        let kbRect = CGRect(x: 0, y: CGFloat(h) * 0.65, width: CGFloat(w), height: CGFloat(h) * 0.27).integral
+        guard kbRect.width >= 16, kbRect.height >= 16, let kb = fullImage.cropping(to: kbRect) else { return false }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .fast
+        request.usesLanguageCorrection = false
+        request.recognitionLanguages = ["ar-SA"]
+        let handler = VNImageRequestHandler(cgImage: kb, options: [:])
+        try? handler.perform([request])
+        for obs in request.results ?? [] {
+            if let s = obs.topCandidates(1).first?.string,
+               s.unicodeScalars.contains(where: { (0x0621...0x064A).contains($0.value) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    nonisolated private static func normalizeForArabicKeyboard(_ text: String) -> String {
+        var out = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            // Strip tashkeel / tatweel
+            if (0x064B...0x065F).contains(v) || v == 0x0670 || v == 0x0640 { continue }
+            switch scalar {
+            case "أ", "إ", "آ": out.append("ا")
+            case "ؤ": out.append("و")
+            case "ئ": out.append("ي")
+            case "٠": out.append("0")
+            case "١": out.append("1")
+            case "٢": out.append("2")
+            case "٣": out.append("3")
+            case "٤": out.append("4")
+            case "٥": out.append("5")
+            case "٦": out.append("6")
+            case "٧": out.append("7")
+            case "٨": out.append("8")
+            case "٩": out.append("9")
+            default: out.append(scalar)
+            }
+        }
+        return String(out)
+    }
+
+    nonisolated private static func typeSmart(_ text: String, screenshot: Data, device: DeviceSession) async throws {
+        guard containsArabicText(text) else {
+            try device.agentType(text)
+            return
+        }
+        let normalized = normalizeForArabicKeyboard(text)
+        var currentShot = screenshot
+        if !hasArabicKeyboard(in: currentShot) {
+            let globe = CGPoint(x: 0.108, y: 0.950)
+            for _ in 0..<2 {
+                try Task.checkCancellation()
+                try device.agentTouch(from: globe, to: globe)
+                try await Task.sleep(for: .milliseconds(450))
+                if let fresh = try? device.agentScreenshot() {
+                    currentShot = fresh
+                    if hasArabicKeyboard(in: currentShot) { break }
+                }
+            }
+        }
+        var asciiBuf = ""
+        for ch in normalized {
+            try Task.checkCancellation()
+            if ch == " " {
+                if !asciiBuf.isEmpty { try device.agentType(asciiBuf); asciiBuf = "" }
+                let spacePt = CGPoint(x: 0.439, y: 0.883)
+                try device.agentTouch(from: spacePt, to: spacePt)
+            } else if ch == "\n" {
+                if !asciiBuf.isEmpty { try device.agentType(asciiBuf); asciiBuf = "" }
+                let retPt = CGPoint(x: 0.868, y: 0.883)
+                try device.agentTouch(from: retPt, to: retPt)
+            } else if let pt = arabicKeyMap[ch] {
+                if !asciiBuf.isEmpty { try device.agentType(asciiBuf); asciiBuf = "" }
+                try device.agentTouch(from: pt, to: pt)
+            } else if ch.isASCII {
+                asciiBuf.append(ch)
+            }
+        }
+        if !asciiBuf.isEmpty {
+            try device.agentType(asciiBuf)
+        }
     }
 
     nonisolated private static func num(_ value: Any?) -> CGFloat {

@@ -41,7 +41,7 @@ final class LLMSettings: ObservableObject {
     /// Bump to migrate existing installs off older defaults.
     static let defaultModelVersion = "2"
     /// Bump to push a changed default prompt into an existing install.
-    static let defaultSystemPromptVersion = "5"
+    static let defaultSystemPromptVersion = "6"
     /// The "Use …" buttons under the model row.
     static let quickModels = [(name: "Haiku", id: "anthropic/claude-haiku-5.5"), (name: "Sonnet", id: "anthropic/claude-sonnet-5.5")]
     /// Curated OpenCode Go models for quick testing from Settings.
@@ -67,7 +67,7 @@ final class LLMSettings: ObservableObject {
     You operate an iPhone on behalf of its owner. Every step you get a fresh screenshot. \
     Coordinates are pixels in that screenshot (origin top-left). \
     Tools: open_app, tap, double_tap, long_press, scroll (direction: down/up/left/right, amount: small/medium/large), \
-    swipe, back, type (ASCII only; set submit=true to press Return/Search), wait (seconds: 0.5-5), \
+    swipe, back, type (supports both English/ASCII and Arabic text directly — NEVER manually tap individual Arabic keyboard letters; just tap the text field and call type with the Arabic text, set submit=true to press Return/Search), wait (seconds: 0.5-5), \
     volume (up/down), home, ask_user_question, and done. \
     When the task names an app to open, call open_app immediately with that app's name; do \
     not press home, search Spotlight, or hunt for icons. To switch to or open any named app \
