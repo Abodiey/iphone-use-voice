@@ -112,6 +112,7 @@ final class HandsFree: ObservableObject {
     private var turnBaseWords = 0
     private var sessionInterrupted = false
     private var lastAudioRestart = Date.distantPast
+    private var lastHeartbeat = Date.distantPast
     private var tapInstalled = false
     private var generation = 0
 
@@ -643,6 +644,10 @@ final class HandsFree: ObservableObject {
             if Date().timeIntervalSince(lastAudioRestart) > retryInterval {
                 restartAudio(reason: sessionInterrupted ? "interruption held" : "engine stopped")
             }
+        }
+        if Date().timeIntervalSince(lastHeartbeat) > 5 {
+            lastHeartbeat = Date()
+            log("alive engine=\(engine.isRunning) interrupted=\(sessionInterrupted) en=\(enAlive)/\(String(format: "%.2f", enConfidence)) ar=\(arAlive)/\(String(format: "%.2f", arConfidence))")
         }
 
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
