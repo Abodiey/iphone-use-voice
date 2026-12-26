@@ -107,6 +107,8 @@ final class HandsFree: ObservableObject {
     private var arText = ""
     private var enConfidence = 0.0
     private var arConfidence = 0.0
+    private var enAlive = false
+    private var arAlive = false
     private var turnBaseWords = 0
     private var sessionInterrupted = false
     private var lastAudioRestart = Date.distantPast
@@ -265,7 +267,7 @@ final class HandsFree: ObservableObject {
         suppressNextOutcomeSpeech = false
         startTimers()
         refreshApps()
-        log("started languages=en-US+ar-SA")
+        log("started languages=en-US+ar-SA en=\(recognizer?.isAvailable ?? false)/onDevice=\(recognizer?.supportsOnDeviceRecognition ?? false) ar=\(arabicRecognizer?.isAvailable ?? false)/onDevice=\(arabicRecognizer?.supportsOnDeviceRecognition ?? false)")
 
         if !Connection.shared.isReady {
             Task { [weak self] in
@@ -456,6 +458,8 @@ final class HandsFree: ObservableObject {
         arText = ""
         enConfidence = 0
         arConfidence = 0
+        enAlive = false
+        arAlive = false
         turnBaseWords = 0
 
         guard isOn else { return }
@@ -464,6 +468,7 @@ final class HandsFree: ObservableObject {
             let request = makeRequest(for: en)
             enRequest = request
             requests.append(request)
+            enAlive = true
             enTask = en.recognitionTask(with: request) { [weak self] result, error in
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == currentGeneration else { return }
@@ -475,6 +480,7 @@ final class HandsFree: ObservableObject {
             let request = makeRequest(for: ar)
             arRequest = request
             requests.append(request)
+            arAlive = true
             arTask = ar.recognitionTask(with: request) { [weak self] result, error in
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == currentGeneration else { return }
@@ -533,12 +539,20 @@ final class HandsFree: ObservableObject {
             }
             if result.isFinal {
                 finishTurnIfPossible(force: true)
-                scheduleRestart(after: 0.25)
+                if arabic { arAlive = false } else { enAlive = false }
+                if !enAlive && !arAlive { scheduleRestart(after: 0.2) }
             }
         }
         if let error, isOn {
-            log("speech error \(arabic ? "ar" : "en"): \(error.localizedDescription)")
-            scheduleRestart(after: 0.8)
+            if arabic { arAlive = false } else { enAlive = false }
+            let code = (error as NSError).code
+            let silent = code == 203 || error.localizedDescription.localizedCaseInsensitiveContains("no speech")
+            if !silent {
+                log("speech error \(arabic ? "ar" : "en") (code \(code)): \(error.localizedDescription)")
+            }
+            if !enAlive && !arAlive {
+                scheduleRestart(after: silent ? 0.15 : 0.8)
+            }
         }
     }
 
