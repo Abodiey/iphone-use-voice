@@ -492,7 +492,7 @@ final class HandsFree: ObservableObject {
 
     private func finishTurnIfPossible(force: Bool) {
         guard isOn, !submittedForCurrent, !isSpeaking else { return }
-        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         if PhoneAgent.shared.isRunning {
             if PhoneAgent.shared.question != nil {
@@ -511,6 +511,31 @@ final class HandsFree: ObservableObject {
             caption = "Opened \(earlyAppName ?? appName)."
             clearTurn()
             return
+        }
+        // A single-word fragment is almost always the recognizer cutting the owner
+        // off ("On", "iPhone", "TLC"). Accept a known app name, "home", or a greeting;
+        // drop the rest instead of sending it to the model as a task.
+        let words = normalized(text).split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        if words.count == 1 {
+            let word = words[0]
+            buildIndexIfNeeded()
+            if word == "home" {
+                text = "Go home"
+            } else if let bundle = appIndex[word] {
+                submittedForCurrent = true
+                log("single app open: \(text)")
+                caption = "Opened \(text)."
+                clearTurn()
+                resetRecognition(keepPrefix: false)
+                submittedForCurrent = false
+                Task { try? DeviceSession.shared.agentLaunch(bundleID: bundle) }
+                return
+            } else if !["hello", "hi", "hey", "thanks", "thank", "yes", "no"].contains(word) {
+                log("ignored short prompt: \(text)")
+                clearTurn()
+                resetRecognition(keepPrefix: false)
+                return
+            }
         }
         submittedForCurrent = true
         log("prompt: \(text)")
