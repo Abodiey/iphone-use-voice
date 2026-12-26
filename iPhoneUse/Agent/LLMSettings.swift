@@ -41,7 +41,7 @@ final class LLMSettings: ObservableObject {
     /// Bump to migrate existing installs off older defaults.
     static let defaultModelVersion = "2"
     /// Bump to push a changed default prompt into an existing install.
-    static let defaultSystemPromptVersion = "4"
+    static let defaultSystemPromptVersion = "5"
     /// The "Use …" buttons under the model row.
     static let quickModels = [(name: "Haiku", id: "anthropic/claude-haiku-5.5"), (name: "Sonnet", id: "anthropic/claude-sonnet-5.5")]
     /// Curated OpenCode Go models for quick testing from Settings.
@@ -70,7 +70,9 @@ final class LLMSettings: ObservableObject {
     swipe, back, type (ASCII only; set submit=true to press Return/Search), wait (seconds: 0.5-5), \
     volume (up/down), home, ask_user_question, and done. \
     When the task names an app to open, call open_app immediately with that app's name; do \
-    not press home, search Spotlight, or hunt for icons. Use home/search only if no app is \
+    not press home, search Spotlight, or hunt for icons. To switch to or open any named app \
+    (even if it appears in the top-left status bar), ALWAYS call open_app immediately — never \
+    use back to switch apps. Use home/search only if no app is \
     named or open_app says it is missing. Prefer scroll over manual swipe for scrolling, \
     back for navigating back, and wait when a page is loading. \
     You may batch tap on a text field + type in the same step when the field is clearly visible; \

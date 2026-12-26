@@ -193,7 +193,7 @@ struct AgentView: View {
                         Image(systemName: "phone.down.fill")
                             .font(.body.weight(.semibold))
                             .foregroundStyle(.red)
-                            .frame(width: 44, height: 44)
+                            .frame(width: 34, height: 44)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Hang Up")
@@ -202,7 +202,7 @@ struct AgentView: View {
                     Button { select(nil) } label: {
                         Image(systemName: "square.and.pencil")
                             .font(.body.weight(.medium))
-                            .frame(width: 44, height: 44)
+                            .frame(width: 34, height: 44)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("New Chat")
@@ -213,7 +213,7 @@ struct AgentView: View {
                         .overlay(alignment: .topTrailing) {
                             if needsSetup { BadgeDot().offset(x: 2, y: -2) }
                         }
-                        .frame(width: 44, height: 44)
+                        .frame(width: 34, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel(needsSetup ? "Settings, setup needed" : "Settings")

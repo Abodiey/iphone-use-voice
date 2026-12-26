@@ -497,6 +497,10 @@ final class PhoneAgent: ObservableObject {
                     return "error: screenshot failed: \(error.localizedDescription)"
                 }
             }
+            if Self.isMostlyBlack(raw) {
+                try? await Task.sleep(for: .milliseconds(700))
+                raw = (try? device.agentScreenshot()) ?? raw
+            }
             let tShot = Date().timeIntervalSince(t0)
 
             let decision: Decide.Decision
@@ -517,7 +521,7 @@ final class PhoneAgent: ObservableObject {
                 if !text.isEmpty {
                     // Models sometimes answer in plain text instead of calling done;
                     // finish immediately instead of burning another model round-trip.
-                    await say("done: \(text)", step: step, as: .assistant, text: text)
+                    // Return without calling say(...) here because run() logs the outcome.
                     return "done: \(text)"
                 }
                 await say("model replied without an action")
@@ -764,6 +768,35 @@ final class PhoneAgent: ObservableObject {
             if Self.allowWords.contains(where: { words.contains($0) }) { return true }
         }
         return false
+    }
+
+    /// True when the middle vertical band (y=15%..85%) of the screenshot is >=97% pure black
+    /// (typical of iOS cold-launch splash/transition frames where only the status bar is drawn).
+    nonisolated private static func isMostlyBlack(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let fullImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return false }
+        let h = fullImage.height
+        let w = fullImage.width
+        guard w >= 16, h >= 32 else { return false }
+        let midRect = CGRect(x: 0, y: CGFloat(h) * 0.15, width: CGFloat(w), height: CGFloat(h) * 0.70).integral
+        guard let mid = fullImage.cropping(to: midRect) else { return false }
+        let sw = 32
+        let sh = 48
+        var pixels = [UInt8](repeating: 0, count: sw * sh * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: &pixels, width: sw, height: sh, bitsPerComponent: 8, bytesPerRow: sw * 4,
+                                  space: colorSpace,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+        ctx.interpolationQuality = .low
+        ctx.draw(mid, in: CGRect(x: 0, y: 0, width: sw, height: sh))
+        let total = sw * sh
+        var blackCount = 0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            if pixels[i] < 12 && pixels[i + 1] < 12 && pixels[i + 2] < 12 {
+                blackCount += 1
+            }
+        }
+        return Double(blackCount) / Double(total) >= 0.97
     }
 
     nonisolated private static func compact(_ args: [String: Any]) -> String {

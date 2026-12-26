@@ -1138,6 +1138,7 @@ final class HandsFree: ObservableObject {
         if !running && was {
             let outcome = PhoneAgent.shared.history.first?.outcome ?? ""
             lastSpokenQuestion = nil
+            commitTurn()
             log("agent ended: \(outcome)")
             let clean: String
             if outcome.hasPrefix("done: ") { clean = String(outcome.dropFirst(6)) }
@@ -1183,7 +1184,16 @@ final class HandsFree: ObservableObject {
     }
 
     private func normalized(_ text: String) -> String {
-        text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let strippedScalars = text.unicodeScalars.filter { scalar in
+            switch scalar.value {
+            case 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069, 0xFEFF:
+                return false
+            default:
+                return true
+            }
+        }
+        return String(String.UnicodeScalarView(strippedScalars))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
             .replacingOccurrences(of: "ـ", with: "")
     }
