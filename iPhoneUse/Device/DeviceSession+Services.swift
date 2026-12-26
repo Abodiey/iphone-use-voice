@@ -453,7 +453,7 @@ extension DeviceSession {
         try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
             let ffiError = xs.withUnsafeBufferPointer { xBuf in
                 ys.withUnsafeBufferPointer { yBuf in
-                    probe_tap_batch(adapter, handshake, xBuf.baseAddress, yBuf.baseAddress, points.count, tapMs, gapMs)
+                    probe_tap_batch(adapter, handshake, xBuf.baseAddress, yBuf.baseAddress, UInt(points.count), tapMs, gapMs)
                 }
             }
             if let ffiError {
